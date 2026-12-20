@@ -38,3 +38,10 @@
 	url = https://github.com/SternXD/SDL3-uwp.git
 	branch = uwp-3.4.16
 	shallow = true
+[submodule "vendor/SDL3/SDL"]
+	path = vendor/SDL3/SDL
+	url = https://github.com/libsdl-org/SDL.git
+	branch = tags/release-3.4.20
+[submodule "vendor/volk/volk"]
+	path = vendor/volk/volk
+	url = https://github.com/zeux/volk.git

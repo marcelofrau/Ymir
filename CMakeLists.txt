@@ -1,5 +1,14 @@
+# CMake project structure adapted from Alex Reinking's SharedStaticStarter
+# GitHub: https://github.com/alexreinking/SharedStaticStarter
+# Blog: https://alexreinking.com/blog/building-a-dual-shared-and-static-library-with-cmake.html
+
 cmake_minimum_required(VERSION 3.28)
-project(Ymir VERSION 0.4.2)
+project(Ymir VERSION 0.4.4)
+
+# Workaround for a CMake issue involving Objective-C code: https://gitlab.kitware.com/cmake/cmake/-/work_items/24104
+if (APPLE)
+    enable_language(OBJC OBJCXX)
+endif ()
 
 # Check for Vulkan support before including CompileShaders as it depends on knowing if Vulkan
 # is available to determine whether to make SPIR-V compilation required or optional.
@@ -15,10 +24,6 @@ include(cmake/CompileShaders.cmake)
 include(cmake/CopyRuntimeDLLs.cmake)
 include(cmake/TargetConditionalSources.cmake)
 include(CMakeDependentOption)
-
-# CMake project structured adapted from Alex Reinking's SharedStaticStarter
-# GitHub: https://github.com/alexreinking/SharedStaticStarter
-# Blog: https://alexreinking.com/blog/building-a-dual-shared-and-static-library-with-cmake.html
 
 ## Determine if this is a top-level build or included as a subproject
 string(COMPARE EQUAL "${CMAKE_SOURCE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}" is_top_level)
@@ -43,9 +48,9 @@ set (Ymir_LOCAL_BUILD OFF)
 if (Ymir_DEV_BUILD)
     set(Ymir_VERSION "${Ymir_VERSION}-dev")
     if (DEFINED Ymir_BUILD_TIMESTAMP)
-        set(Ymir_NIGHTLY_BUILD ON)
+        set(Ymir_ROLLING_BUILD ON)
     else ()
-        set(Ymir_NIGHTLY_BUILD OFF)
+        set(Ymir_ROLLING_BUILD OFF)
         set(Ymir_LOCAL_BUILD ON)
     endif ()
     set(Ymir_STABLE_BUILD OFF)

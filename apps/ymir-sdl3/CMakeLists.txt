@@ -501,7 +501,7 @@ if (Vulkan_FOUND)
         src/app/services/gfx/gfx_vulkan_utils.hpp
     )
     target_link_libraries(ymir-sdl3 PRIVATE
-        Vulkan::Vulkan
+        Vulkan::Headers
     )
 endif ()
 
@@ -597,7 +597,11 @@ if (Ymir_ENABLE_UPDATE_CHECKER)
     find_package(CURL REQUIRED)
 endif ()
 find_package(rtmidi CONFIG REQUIRED)
-find_package(SDL3 CONFIG REQUIRED)
+if (Ymir_PLATFORM_UWP)
+    # UWP/Xbox: SDL3 comes from the prebuilt SDL3-uwp in out/uwp-deps (see scripts/uwp/build-deps.ps1),
+    # not from the vendored SDL3 submodule used by the desktop build.
+    find_package(SDL3 CONFIG REQUIRED)
+endif ()
 find_package(tomlplusplus CONFIG REQUIRED)
 
 target_include_directories(ymir-sdl3

@@ -387,6 +387,7 @@ FORCE_INLINE void VDP::VDP1WriteReg(uint32 address, uint16 value) {
             case 0x04: // PTMR
                 devlog::trace<grp::vdp1_regs>("Write to PTM={:d}", m_state.regs1.plotTrigger);
                 if (m_state.regs1.plotTrigger == 0b01) {
+                    const bool wasDrawing = m_VDP1CtlState.drawing;
                     VDP1BeginFrame();
 
                     // HACK: insert a delay to dodge some timing issues with games that trigger drawing too early
@@ -394,7 +395,9 @@ FORCE_INLINE void VDP::VDP1WriteReg(uint32 address, uint16 value) {
                     // - Fighter's History Dynamite
                     // - Cyberbots - Fullmetal Madness
                     // - Earthworm Jim 2
-                    if (m_state.VPhase != VerticalPhase::Active) {
+                    // Don't introduce a penalty when the VDP1 was already drawing. Dark Seed II interrupts drawing
+                    // constantly and overwrtes the command table shortly after each draw trigger.
+                    if (m_state.VPhase != VerticalPhase::Active && !wasDrawing) {
                         m_VDP1TimingPenaltyCycles += 25000;
                     }
                 }
@@ -974,6 +977,9 @@ void VDP::VDP1BeginFrame() {
     m_state.regs1.nextCommandAddress = 0;
     m_state.regs1.currFrameEnded = false;
 
+    m_VDP1CtlState.spilloverCycles = 0;
+    m_VDP1TimingPenaltyCycles = 0;
+
     bool valid = !m_skipEmptyVDP1Table;
     if (!valid) {
         // Don't even bother processing commands if the table starts with a handful of empty commands
@@ -1034,6 +1040,7 @@ uint64 VDP::VDP1ProcessCommand() {
         }
         m_renderer->VDP1ExecuteCommand(cmdAddress, control);
         cycles += VDP1CalcCommandTiming(cmdAddress, control);
+        devlog::trace<grp::vdp1_cmd>("Command {:04X} @ {:05X} costs {} cycles", control.u16, cmdAddress, cycles);
     }
 
     // Go to the next command
@@ -1099,12 +1106,14 @@ uint64 VDP::VDP1ProcessCommand() {
 FORCE_INLINE uint64 VDP::VDP1CalcCommandTiming(uint32 cmdAddress, VDP1Command::Control control) {
     uint64 cycles = 0;
 
+    const VDP1State state = m_state.state1;
+
     // HACK: rough cost estimates
 
     auto lineTiming = [&](CoordS32 coordA, CoordS32 coordB) -> uint32 {
-        const uint32 width = abs(coordB.x() - coordA.x());
-        const uint32 height = abs(coordB.y() - coordA.y());
-        return std::max(width, height);
+        LineStepper line{coordA, coordB};
+        line.SystemClip(state.sysClipH, state.sysClipV);
+        return line.Length();
     };
 
     auto quadTiming = [&](CoordS32 coordA, CoordS32 coordB, CoordS32 coordC, CoordS32 coordD) -> uint32 {
@@ -1118,7 +1127,9 @@ FORCE_INLINE uint64 VDP::VDP1CalcCommandTiming(uint32 cmdAddress, VDP1Command::C
         return quadCycles;
     };
 
-    auto simpleQuadTiming = [&](uint32 width, uint32 height) -> uint32 { return width * height; };
+    auto simpleQuadTiming = [&](uint32 width, uint32 height) -> uint32 {
+        return std::min<uint32>(width, state.sysClipH) * std::min<uint32>(height, state.sysClipV);
+    };
 
     using enum VDP1Command::CommandType;
 

@@ -1,9 +1,6 @@
 {
   "dependencies": [
-    {
-      "name": "catch2",
-      "platform": "!uwp"
-    },
+    "catch2",
     "cereal",
     {
       "name": "curl",
@@ -13,42 +10,14 @@
         "http3",
         "ssl",
         "zstd"
-      ],
-      "platform": "!uwp"
+      ]
     },
     "cxxopts",
     "date",
     "neargye-semver",
     "nlohmann-json",
-    {
-      "name": "openssl",
-      "platform": "!uwp"
-    },
+    "openssl",
     "rtmidi",
-    {
-      "name": "sdl3",
-      "features": [
-        "vulkan"
-      ],
-      "platform": "!uwp"
-    },
-    {
-      "name": "sdl3",
-      "features": [
-        "dbus",
-        "ibus",
-        "wayland"
-      ],
-      "platform": "linux"
-    },
-    {
-      "name": "sdl3",
-      "features": [
-        "alsa",
-        "x11"
-      ],
-      "platform": "!windows"
-    },
     "tomlplusplus",
     "zlib",
     "zstd",

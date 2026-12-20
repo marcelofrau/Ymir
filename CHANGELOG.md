@@ -1,16 +1,98 @@
 # Ymir changelog
 
-## Version 0.4.2
+## Version 0.4.4
 
 In development.
 
-Uses save state file version 17.
+Uses save state file version 18.
+
+### New features and improvements
+
+### Fixes
+
+- GameDB: Slow down VDP1 to normal speed and stall VDP1 drawing on VRAM writes in Z to fix pause menu corruption. (#811)
+- GameDB: Stall VDP1 drawing on VRAM writes in Tokimeki Memorial - Forever with You to fix glitched sprites during intro animation.
+- SMPC: Disable the MC68EC000 when switching clocks.
+- SMPC: Hold SF=1 until INTBACK completes. Fixes Primal Rage boot up, hangs and input recognition issues. (#225, #487, #616)
+
+
+## Version 0.4.3
+
+Released 2026-12-14.
+
+Uses save state file version 18.
+
+### New features and improvements
+
+None on this release.
+
+### Fixes
+
+- App: Load Vulkan dynamically to avoid hard dependency with the dynamic library. (#983)
+- VDP1: Degenerate quad checks were inverted.
+- VDP1: Fix bit width of user and system clipping coordinates.
+
+
+## Version 0.4.2
+
+Released 2026-12-13.
+
+Introduced save state file version 18.
 
 ### New features and improvements
 
 - Graphics: Added Vulkan backend. (#937; @Wunkolo)
 
 ### Fixes
+
+- CD Block (HLE): Adjust Busy state triggers. Fixes black screen after certain transitions on Die Hard Arcade. (#975)
+    - Triggered on successful executions of Initialize CD System and Play Disc.
+    - No longer triggered on End Data Transfer.
+- Debugger: Fix assertion errors on SCU DSP view.
+- GameDB: Force-enable SH-2 cache emulation for Die Hard Trilogy (all regions) to fix no-boot regression.
+- GameDB: Slow down VDP1 execution speed in Dungeons and Dragons Collection to fix glitched sprites. (#820)
+- GameDB: Slow down VDP1 execution speed in NBA Jam Torunament Edition to fix partial text in main menu. (#843)
+- GameDB: Introduce game-specific flag to stall the MSH2 when the SSH2 is signaled. Fixes multiple games not booting:
+    - Another Memories (#443)
+    - Device Reign (#544)
+    - Eternal Melody
+    - Game de Seishun
+    - Ginga Eiyuu Densetsu Plus
+    - Highschool Terra Story (#347)
+    - Ishin no Arashi (#429)
+    - Kamen Rider - Sakusen File 1
+    - Machi (Demo)
+    - Magical Drop III - Toretate Zoukan-gou! (Demo)
+        - Also included in Flash SegaSaturn Vol. 17 (#565)
+    - Murakoshi Seikai no Bakuchou Nihon Rettou (#407)
+    - Ninja Jajamaru-kun - Onigiri Ninpouchou Gold (Demo)
+    - Photo Genic (#662)
+    - Roommate - Ryouko in Summer Vacation
+    - SD Gundam - GCentury S (#552)
+    - Shutsudou! Miniskirt Police (#220)
+    - Super Tempo (#142)
+    - Tennis Arena (#403)
+    - Tilk - Aoi Umi kara Kita Shoujo (#373)
+    - Yuukyuu Gensoukyoku
+    - Yuukyuu Gensoukyoku (Demo)
+    - Yuukyuu Gensoukyoku 2nd Album
+    - Yuukyuu Gensoukyoku ensemble
+    - Yuukyuu Gensoukyoku ensemble 2
+    - Yuukyuu no Kobako Official Collection (#621)
+    - Zero4 Champ DooZy-J Type-R (#354)
+- SCSP: Catch up samples before memory and register writes in threaded implementation.
+- SCSP: Fix samples being skipped when toggling debug mode or switching step granularity.
+- SCSP: Synchronize SCSP thread when receiving CDDA samples and toggling the M68K CPU.
+- SMPC: Delay INTBACK peripheral reports with acquisition timing optimization flag to the optimized response window. Fixes multiple games:
+    - NHL 98 now recognizes input. (#936)
+    - Zoku Hatsukoi Monogatari - Shuugaku Ryokou now boots. (#369)
+- VDP1: Don't introduce drawing cycle penalty when interrupting a drawing in progress. Fixes most Dark Seed II sprite glitches. (#316)
+- VDP1: Limit distorted quad timing calculations to system clipping area. Fixes VDP1 performance drops the Aborigine Forest in Shining the Holy Ark. (#922)
+- VDP1: Limit simple quad timing calculations to system clipping area. Fixes missing graphics during final Astal boss fight. (#976)
+- VDP1-SW: Fix potential infinite loop in system clipping optimization. Fixes hang in NBA Jam Tournament Edition disclaimer/warning screens.
+- VDP2: Fix inconsistent TVSTAT and HCNT register handling in save states.
+- VDP2: Force-assert TVSTAT.VBLANK signal when TVMD.DISP is not asserted. Fixes Clockwork Knight 2 freezes before playing FMVs. (#729, #762)
+- VDP2-D3D12: Sync NBG2-3 vertical scroll base offset properly at the start of the frame. Fixes missing graphics on Mr. Bones' title screen.
 
 
 ## Version 0.4.1

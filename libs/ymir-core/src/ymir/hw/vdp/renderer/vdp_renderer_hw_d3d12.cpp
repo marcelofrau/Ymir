@@ -2370,7 +2370,7 @@ struct Direct3D12VDPRenderer::Impl {
 
         // Constrain erase area to certain limits based on current resolution
         const uint32 maxH = (regs2.TVMD.HRESOn & 1) ? 428 : 400;
-        const uint32 maxV = VRes >> scaleV;
+        const uint32 maxV = (VRes - 1u) >> scaleV;
 
         vdp1.cpuEraseParams.coords.x1 = std::min<uint32>(regs1.eraseX1Latch, maxH) >> 3u;
         vdp1.cpuEraseParams.coords.y1 = std::min<uint32>(regs1.eraseY1Latch, maxV);
@@ -3422,17 +3422,17 @@ struct Direct3D12VDPRenderer::Impl {
     void VDP1Cmd_SetUserClipping(uint32 cmdAddress) {
         VDP1State &state = vdpState.state1;
         const sint32 doubleV = vdp1.doubleV ? 1 : 0;
-        state.userClipX0 = bit::extract<0, 9>(vdpState.mem1.ReadVRAM<uint16>(cmdAddress + 0x0C));
-        state.userClipX1 = bit::extract<0, 9>(vdpState.mem1.ReadVRAM<uint16>(cmdAddress + 0x14));
-        state.userClipY0 = bit::extract<0, 8>(vdpState.mem1.ReadVRAM<uint16>(cmdAddress + 0x0E));
-        state.userClipY1 = bit::extract<0, 8>(vdpState.mem1.ReadVRAM<uint16>(cmdAddress + 0x16));
+        state.userClipX0 = bit::extract<0, 12>(vdpState.mem1.ReadVRAM<uint16>(cmdAddress + 0x0C));
+        state.userClipX1 = bit::extract<0, 12>(vdpState.mem1.ReadVRAM<uint16>(cmdAddress + 0x14));
+        state.userClipY0 = bit::extract<0, 12>(vdpState.mem1.ReadVRAM<uint16>(cmdAddress + 0x0E));
+        state.userClipY1 = bit::extract<0, 12>(vdpState.mem1.ReadVRAM<uint16>(cmdAddress + 0x16));
     }
 
     void VDP1Cmd_SetSystemClipping(uint32 cmdAddress) {
         VDP1State &state = vdpState.state1;
         const sint32 doubleV = vdp1.doubleV ? 1 : 0;
-        state.sysClipH = bit::extract<0, 9>(vdpState.mem1.ReadVRAM<uint16>(cmdAddress + 0x14));
-        state.sysClipV = bit::extract<0, 8>(vdpState.mem1.ReadVRAM<uint16>(cmdAddress + 0x16));
+        state.sysClipH = bit::extract<0, 12>(vdpState.mem1.ReadVRAM<uint16>(cmdAddress + 0x14));
+        state.sysClipV = bit::extract<0, 12>(vdpState.mem1.ReadVRAM<uint16>(cmdAddress + 0x16));
     }
 
     void VDP1Cmd_SetLocalCoordinates(uint32 cmdAddress) {
@@ -4132,6 +4132,10 @@ struct Direct3D12VDPRenderer::Impl {
     }
 
     void VDP2DrawLineColorBackScreens(uint32 y) {
+        if (y >= kMaxNormalResV) {
+            return;
+        }
+
         const VDP2Regs &regs = vdpState.regs2;
 
         if (regs.displayEnabledLatch) {
@@ -4284,10 +4288,10 @@ struct Direct3D12VDPRenderer::Impl {
             resChangedToInterlaced = false;
         }
 
-        VDP2UpdateState(0);
         for (int i = 0; i < 4; ++i) {
             vdp2.cpuLayerRenderParams.nbg[i].scrollYIncBase = 0;
         }
+        VDP2UpdateState(0);
 
         // VDP2 consumes VDP1 FBRAM, so it needs to be synced here
         if (auto result = VDP1FlushFBRAM(); !result) {
