@@ -162,12 +162,37 @@ jobs:
           name: ymir-uwp-${{ needs.build.outputs.version }}-symbols
           path: release-assets
 
+      - name: Check existing published release
+        id: existing
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_NAME: uwp-v${{ needs.build.outputs.version }}
+        run: |
+          $raw = gh release view $env:TAG_NAME --json isDraft 2>$null
+          if ($LASTEXITCODE -eq 0 -and $raw) {
+            $rel = $raw | ConvertFrom-Json
+            if (-not $rel.isDraft) {
+              Write-Host "Published release $env:TAG_NAME already exists; skipping overwrite."
+              "skip=true" >> $env:GITHUB_OUTPUT
+              exit 0
+            }
+          }
+          "skip=false" >> $env:GITHUB_OUTPUT
+
       - name: Write release notes
+        if: steps.existing.outputs.skip != 'true'
         shell: pwsh
         env:
           PACKAGE_VERSION: ${{ needs.build.outputs.version }}
         run: |
           $version = $env:PACKAGE_VERSION
+          $customNotes = "docs/uwp/releases/RELEASE_NOTES_${version}.md"
+          if (Test-Path $customNotes) {
+            Copy-Item $customNotes release_notes.md -Force
+            Get-Content release_notes.md
+            exit 0
+          }
           $previous = git tag --sort=-v:refname --list 'uwp-v*' | Where-Object { $_ -ne "uwp-v$version" } |
             Select-Object -First 1
           $commits = if ($previous) {
@@ -195,6 +220,7 @@ jobs:
           Get-Content release_notes.md
 
       - name: Create draft or prerelease
+        if: steps.existing.outputs.skip != 'true'
         uses: softprops/action-gh-release@v2
         with:
           name: Ymir UWP ${{ needs.build.outputs.version }}

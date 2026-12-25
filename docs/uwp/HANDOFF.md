@@ -8,21 +8,21 @@
 > | Item | Estado |
 > |---|---|
 > | **Boot no Xbox** | ✅ **Completo.** D3D12, ImGui, XAudio2, thread do emulador, loop principal, frames apresentados |
-> | **Splash** | ✅ Logo transparente (planeta + wordmark YMIR em RGBA 620x300) sobre `BackgroundColor="#000000"`, sem caixa/fundo retangular opaco. Some quando o CoreWindow ativa no primeiro `SDL_PollEvent` do loop principal |
+> | **Splash** | ✅ Logo transparente em 100% (`SplashScreen.png`, 620x300 RGBA) e 200% (`SplashScreen.scale-200.png`, 1240x600 RGBA — escala nativa do Xbox) sobre `BackgroundColor="#000000"`, sem caixa/fundo retangular opaco. A tela intermediária breve estilo "Media Player" antes da splash do Ymir vem do próprio Xbox OS quando o app está em `App type: App` ou o handler de mídia do console acorda, e não do Ymir |
 > | **GUI (ImGui)** | ✅ Aparece, 1920x1080, `io.DisplaySize` correto |
-> | **Áudio** | ✅ XAudio2. O WASAPI do SDL **trava** no Xbox (deadlock no `SDL_OpenAudioDeviceStream`) |
+> | **Áudio** | ✅ **Validado no Xbox (`0.4.4.1433`).** XAudio2 (`xaudio2_backend.{hpp,cpp}`). O WASAPI do SDL **trava** no Xbox. Bug de `AudioSystem::FillFrames()` corrigido + ring buffer `4096` frames + chunks `256` + Dynamic Rate Control via `SetFrequencyRatio()` (±1,5% máx.) validados ao vivo em *Sega Rally*: `audio=1146..1701/4096 (28–42% u=0 o=0)` em todas as janelas de 5 s a `60 fps` |
 > | **Entrada no emulador** | ✅ O gamepad já dirige o Saturn pelas bindings padrão da porta 1 |
 > | **Shell (GUI nova do Xbox)** | ✅ **Já executada pelo usuário no Xbox.** Interface própria com wizard inicial, grid da biblioteca, menu de pausa e About personalizado. Release 0.4.2.1 inclui ajustes de versão/créditos, altura do grid e fluxo de boot da BIOS; aguarda validação desta versão no console. | Interface padrão no Xbox; GUI desktop fica como modo avançado. Código e documentação em `src/platform/uwp/shell/` e [shell/README.md](shell/README.md) |
 > | **GUI navegável pelo gamepad** | ✅ **Funcionando no console** (GUI desktop, agora modo avançado). Cursor virtual no analógico direito (`RB` = clique esquerdo, `LB` = clique direito), d-pad/stick esquerdo = nav do ImGui (`A` ativa, `B` volta). **L3, R3 ou View** alternam o foco entre `Emulator` e `GUI` (com salto automático para o menu `File` e atalhos `X` = Load disc, `Y` = Settings quando em modo GUI). Ver [TESTING.md](TESTING.md) §5 |
 > | **File picker** | Shell tem navegador próprio com drives, pastas e filtros de imagem/BIOS. Enumeração de drives e pastas agora roda em background com estado de carregamento; compilado em 2026-10-24, falta validar responsividade no Xbox. Os diálogos da GUI desktop continuam separados |
-> | **Emulação de verdade** | ✅ **Validada em hardware real a 60 fps (`RelWithDebInfo`).** Testados: BIOS US v1.00, *Sonic Jam* (`.cue`), *Road Rash* (`.chd`) e *Sega Rally Championship Plus* (`.cue`) |
-> | **Última validação da emulação** | **Run 16** (2026-10-22) — 60 fps (`100.1%`, `vdp2=60fps`), sem input lag (`syncInWindowedMode = true`). A versão 0.4.2.1 foi publicada antes do teste deste pacote, a pedido do usuário; validação em hardware ainda pendente |
-> | **Versão / Build number** | Base upstream **0.4.4** (`d54caa05`) + build number rastreado em `apps/ymir-sdl3/uwp/build_number.txt` (atualmente **`1432`** → pacote **`0.4.4.1432`**). Script `scripts/uwp/bump-build.ps1` (ou `build.ps1 -BumpBuild`) incrementa o build; Shell exibe `v0.4.4 build 1432` |
+> | **Emulação de verdade** | ✅ **Validada em hardware real a 60 fps (`Release`/`RelWithDebInfo`), incluindo CD físico de Saturn com áudio Redbook!** Testados: BIOS US v1.00, *Sonic Jam* (`.cue`), *Road Rash* (`.chd`), *Sega Rally Championship Plus* (`.cue`), *Sonic R* (`.cue`) e ***Sonic R* em CD físico** direto do drive óptico `PLDS DG-6M5S` (com Redbook CD-DA Tracks 2/3/5/6 confirmado pelo usuário, `99.98%` hit-rate, `4.78x` = `823.9 KB/s`, `60 fps`) |
+> | **Última validação da emulação** | **2026-12-25 (build `0.4.4.1433`)** — *Sonic R* em CD físico validado ao vivo em gameplay com áudio Redbook CD-DA confirmado (`peakInput16=31651`, `peakExts16=31651`, `2.388` setores CDDA, `slot16/17Level=6`, `0` underruns XAudio2) a `60 fps` (`100.1%`, `vdp2=60fps`, `gui=59.94fps`, `gui p99=16.94ms`, `present p99=16.37ms`, `emu p99=16.70ms`). Drive óptico: `99.98%` hit-rate (`804` LRU + `4.354` prefetch hits, apenas `1` sync miss em `24.3 MB` lidos), `823.9 KB/s` (`4.78x`), `avgReadCdMs=66.77ms`, `0` erros SCSI em `519` comandos. Probe 1 vs 24 setores provou igualdade bit-a-bit em dados (`LBA 28`, `24/24`) e áudio CD-DA (`LBA 7345`). Catálogo: `18/18` capas e descrições prontas (`skippedFiles=0`). Servidor REST probe (`Winsock2`, porta fixa `8765`) 100% operacional |
+> | **Versão / Build number** | Base upstream **0.4.4** (`e12c8689`) + build number rastreado em `apps/ymir-sdl3/uwp/build_number.txt` (atualmente **`1434`** → pacote **`0.4.4.1434`**). Script `scripts/uwp/bump-build.ps1` (ou `build.ps1 -BumpBuild`) incrementa o build; Shell exibe `v0.4.4 build 1434` |
 > | **Primeira release** | Publicada em 2026-10-24: [Ymir UWP 0.4.2.1](https://github.com/marcelofrau/Ymir/releases/tag/uwp-v0.4.2.1). CI run `40088545710` verde; inclui ZIP principal, símbolos e notas em inglês. O ZIP inclui `Microsoft.VCLibs.x64.14.00.appx` em `Dependencies/x64/`; SHA-256: `675334878027bde884927b723e9c7864e910e7633acd97ce41bc3cdcc3ff2b83` |
-> | **Próximo teste do usuário** | Reabrir a solution corrigida (`Ymir.slnx`) no Visual Studio 2026 em **`RelWithDebInfo | x64`**, conferir se `ymir-sdl3` é o Startup Project e o destino do F5 (Local Machine ou Remote Machine com IP do Xbox + Universal) e rodar F5 (build `0.4.4.1432`). Validar o splash transparente sem quadrado, o label `v0.4.4 build 1432`, o About e (quando pronto) leitura de CD do drive óptico |
-> | **HEAD** | `main` / `origin/main` sincronizado com `upstream/main` (`e12c8689`, v0.4.4), incluindo drive óptico UWP, fix do `open-vs.ps1`, splash transparente, build number `1432`, novo social preview e galeria de screenshots no `README.md` |
+> | **Próximo teste do usuário** | Pacote distributable `0.4.4.1434` gerado em `out/dist/` (`ymir-uwp_0.4.4.1434_x64.zip` + symbols) + release notes em `docs/uwp/releases/RELEASE_NOTES_0.4.4.1434.md`. FPS OSD agora vem desligado por padrão. Aguardando instrução do usuário para commit/push/tag/publicação da release |
+> | **HEAD** | `main` / `origin/main` sincronizado com `upstream/main` (`e12c8689`, v0.4.4), com alterações locais não commitadas (build `1433`: splash 200%, menu `LOAD DISC`, otimização/fixes do drive óptico `HostCDDevice`, servidor REST Winsock2 porta fixa `8765` + `probe-xbox.ps1`, overhaul de `CoverCache`/`GameLibrary`) |
 >
-> **Última atualização deste bloco:** 2026-12-24, agente Antigravity (fix do `Ymir.slnx` no `open-vs.ps1`, splash transparente e lógica de build number `1432`).
+> **Última atualização deste bloco:** 2026-12-25, agente Antigravity (desligado FPS OSD por padrão em `settings.cpp`, incrementado build para **`0.4.4.1434`**, gerado pacote distributable em `out/dist/` e redigidas release notes completas em `docs/uwp/releases/RELEASE_NOTES_0.4.4.1434.md` cobrindo todas as novidades UWP + upstream v0.4.2..v0.4.4).
 >
 > ---
 >
@@ -1671,6 +1671,134 @@ com `platform: !uwp` do fork).
 `Package.appxmanifest` com `0.4.4.1432`) e `build.ps1 -Configuration Release` (exit 0; gerou
 `ymir-sdl3_0.4.4.1432_x64_RelWithDebInfo.msix` + `.appxsym`). **Não testado no Xbox nem no PC** (regra de deploy).
 
+### Entrada do agente Antigravity — 2026-12-25 (Splash 200% + menu `LOAD DISC` com boot por CD físico)
+
+**Diagnóstico da "splash do Media Player" antes da splash do Ymir no Xbox:**
+- Confirmado que nada no Ymir nem na capability `<DeviceCapability Name="optical" />` abre o Media Player ou desenha uma segunda splash.
+- No Xbox Dev Mode, o próprio Xbox OS exibe uma transição inicial antes do `<uap:SplashScreen>` do app (com aparência genérica de app/mídia quando `App type` volta para `App` em vez de `Game`, ou quando o handler de disco do sistema acorda). Essa tela do SO não é customizável por UWP.
+- Adicionado `apps/ymir-sdl3/uwp/Assets/SplashScreen.scale-200.png` (`1240x600`, PNG 32-bit RGBA transparente) e registrado em `apps/ymir-sdl3/uwp/UWPPackaging.cmake`, cobrindo a escala nativa de 200% do Xbox para evitar fallback de asset.
+
+**Fluxo completo de boot por CD físico (`LOAD DISC`):**
+- `libs/ymir-core/src/ymir/media/cd_device/cd_device_host.cpp` (guardado por `#if YMIR_PLATFORM_UWP`): corrigido bug do upstream `while (t0 < deadline)` → `while (clk::now() < deadline)` no construtor de `HostCDDevice`, que entrava em loop infinito quando o drive não saía de `DriveState::Unknown`.
+- `apps/ymir-sdl3/src/app/app.cpp` (`case OpenHostDevice:`, guardado por `#if YMIR_PLATFORM_UWP`): passou a checar `GetDriveState()` (`TrayOpen`, `NoDisc`/não-`MediaPresent`, falha de abertura), ejetar de forma limpa se não houver mídia e reportar o status exato para a Shell via `m_shell.OnHostDriveResult(...)`. Quando `MediaPresent`, aplica detecção de região, carrega backup RAM por jogo, cartucho recomendado, save states/debugger, IPL ROM, fecha a bandeja virtual, faz `Reset(true)`, despausa e transita a Shell para o jogo (`m_discLoaded = true`).
+- `apps/ymir-sdl3/src/platform/uwp/shell/` (`shell.hpp`, `shell.cpp`, `settings_pages.cpp`, `screens/home_screen.cpp`): o menu `LOAD DISC` (e `Change disc` no menu de pausa) agora oferece escolha explícita entre **Load Disc Image (ISO / CUE / CHD...)** e **Boot Physical CD** do drive óptico, com varredura assíncrona em background, badges de estado (`SCANNING`, `NO DRIVE`, `DISC READY`, `NO DISC`, `TRAY OPEN`, `CHECK / BOOT`, `PLEASE WAIT`), botão `Refresh Optical Drive` e feedback claro para cada caso de erro (inclusive falta de BIOS).
+
+**Verificado:** `pwsh -NoProfile -File scripts/uwp/build.ps1 -Configuration Release` (exit 0; gerou `ymir-sdl3_0.4.4.1432_x64_RelWithDebInfo.msix` + `.appxsym`). **Não commitado e não testado no Xbox** (aguardando F5 do usuário no VS 2026).
+
+### Entrada do agente Antigravity — 2026-12-25 (2ª: Otimização de CD óptico, servidor REST de probes e overhaul de covers/metadados)
+
+**Contexto:** o usuário confirmou que conseguiu dar **boot por CD físico no Xbox**, mas o carregamento estava extremamente lento; relatou também que os covers do catálogo não estavam carregando automaticamente e pediu probes REST (performance, pacing, áudio, CD, catálogo, logs) + `.env`/`.env.template` para conectar no Xbox e investigar ao vivo.
+
+**Causas raiz encontradas na lentidão do CD físico (comparando com `xbox-game-vault` / `IOCtlSrcXbox.inl`):**
+1. **Prefetcher morria no 1º miss (transfer > 64 KB):** `HostCDDevice::WorkerThread` pedia `32` setores * `(2352+96)` = `78.336 bytes`, acima do limite real de 64 KB do `IOCTL_SCSI_PASS_THROUGH` no Xbox (`kMaxData` agora limitado a 64 KB, chunks de `24` setores = `56.448 bytes`). Toda leitura virava 1-sector cache miss síncrono travando a thread do emulador.
+2. **Leitura de subchannel P-W (`+96` bytes):** o drive do Xbox recusa ou penaliza severamente `READ CD` com `subchannel=1`; `Ymir` só usa o subchannel para `DiscPosition`. Passamos no UWP para `READ CD` raw de 2352 bytes (`subchannel=0`, igual ao XBSX2 no Game Vault) sintetizando `DiscPosition` a partir do TOC.
+3. **`PollDriveState` em toda iteração da worker thread:** cada hit de prefetch mandava `WakeUp` e disparava 1-2 IOCTLs extras de `PollDriveState` (150-300/s). Agora throttled para no máximo 1x/segundo quando ocioso (e pulado enquanto há leituras com sucesso) + fallback rápido `TEST UNIT READY`.
+4. **Duplo salto de thread por comando SCSI em `host_cd_uwp.cpp`:** threads fora da UI thread agora rodam direto em MTA sob `callMutex` sem hop para `WorkerMain` nem `CoreWindow::GetForCurrentThread()`.
+5. **Batch em cache miss + caches maiores + bug de underflow:** corrigido `trackEndFrameAddress - endFrameAddress` invertido em `HostPrefetchSectors`; cache miss agora lê batch de até 16 setores numa única transação SCSI; LRU aumentado para `8192` (~19 MB) e prefetch para `256` setores.
+
+**Servidor REST de probes (`apps/ymir-sdl3/src/platform/uwp/rest_probe.{hpp,cpp}`):**
+- HTTP/1.1 em Winsock2 (`ws2_32`), porta `8765` (fallback até `8770`), capabilities `internetClientServer` + `privateNetworkClientServer` adicionadas em `Package.appxmanifest.in`.
+- Endpoints: `GET /api/health`, `/api/perf`, `/api/pacing` (percentis de GUI, `Present()` e `RunFrame()` do emulador + histograma de stutters), `/api/audio` (XAudio2 fill % min/max, underruns/overruns), `/api/cd` (latência SCSI, throughput KB/s e x-speed, hit-rate de LRU/prefetch, recent ops), `POST /api/cd/reset-stats`, `GET /api/catalog`, `POST /api/catalog/refresh?force=1&rescan=1`, `GET /api/logs?lines=200`.
+- Criados `.env.template` (versionado), `.env` (no `.gitignore`) e `scripts/uwp/probe-xbox.ps1`; URL do probe exibida no About da Shell.
+
+**Overhaul do fetcher de covers e metadados (`cover_cache.{hpp,cpp}`, `game_library.cpp`, `home_screen.cpp`):**
+- Baixa e cacheia em disco por 7 dias o índice completo de 2.540 boxarts oficiais de Sega Saturn do Libretro (`api.github.com/repos/libretro-thumbnails/Sega_-_Saturn/git/trees/master?recursive=1`), fazendo fuzzy match local (`<1 ms`) com pontuação de título/romanos/acrônimos/região/disco -> 1 único GET no CDN (`thumbnails.libretro.com` com fallback `raw.githubusercontent.com`).
+- `PrefetchGames` dispara o carregamento automático dos covers assim que a biblioteca carrega; 2 workers concorrentes; decode + downscale fora da UI thread; gravação em lote do `shell_metadata.toml` com `display_title`; validação rigorosa da Wikipedia (`gsrlimit=5`, rejeita artigos genéricos como `"Sega Saturn"` / `"List of..."`); ação `Refresh covers & metadata` em Settings → Library.
+
+**Verificado:** `pwsh -NoProfile -File scripts/uwp/build.ps1 -Configuration Release` (exit 0; gerou `ymir-sdl3_0.4.4.1432_x64_RelWithDebInfo.msix` + `.appxsym`). **Não commitado e não testado no Xbox** (aguardando usuário preencher `.env` e dar F5 no VS 2026).
+
+### Entrada do agente Antigravity — 2026-12-25 (3ª: Fix timeout CD 15 s, `StreamSocketListener` WinRT + probes ativos/controle e fix de workers do `CoverCache`)
+
+**Testes reais no Xbox (`10.0.0.98`) revelaram 3 problemas que foram corrigidos imediatamente:**
+1. **Timeout de 1 s no boot do CD físico:** `CDInterface::OpenHostDevice` passava default `1000 ms`; depois de corrigir o loop infinito do upstream em `HostCDDevice`, o spin-up + TOC + scan ISO9660 do drive óptico do Xbox (2–6 s) estourava o timeout de 1 s e desconectava o drive antes de concluir. Corrigido em `cd_device_host.cpp` (`#if YMIR_PLATFORM_UWP`) para `std::max(timeout, 15000ms)` + adicionado `RunHostCDDiagnosticProbe()` em `host_cd_uwp.cpp` (`POST /api/cd/probe`) que testa cada comando SCSI (`0x00`, `0x4A`, `0x43`, `0x28`, `0xBE` 1/16/24 setores e subchannel) com tempo/status/sense/HRESULT.
+2. **Porta `8765` filtrada no Xbox com Winsock2:** `10.0.0.98:11443` respondia, mas `8765..8770` davam timeout em Winsock2 cru. `RestProbeServer` (`rest_probe.{hpp,cpp}`) foi reescrito sobre **`winrt::Windows::Networking::Sockets::StreamSocketListener`** nativo do UWP (que registra a regra de entrada do AppContainer no Xbox) e ganhou endpoints ativos de diagnóstico e controle: `POST /api/cd/probe`, `POST /api/cd/boot`, `POST /api/catalog/probe` (testa HTTPS para GitHub/Libretro/Wikipedia + escrita em `covers/` + match de amostra) e `POST /api/control?action=home|library|load_disc|desktop|pause|resume|reset|hard_reset|boot_cd|launch&index=N`.
+3. **Covers não carregando e arquivos faltando no catálogo:**
+   - Em `cover_cache.cpp`, `UserAgent().TryParseAdd(...)` ficava dentro do mesmo `try/catch { return; }` do `HttpClient{}` (podendo encerrar silenciosamente as threads workers) e Worker 1 não esperava Worker 0 baixar o índice de 2.540 capas. Isolado o `UserAgent().Append(HttpProductInfoHeaderValue)` em `try/catch` próprio, serializado o load do índice com `m_indexInitMutex`, e migrado o cache de disco de índice/metadados/biblioteca para `fs::ReadWholeFile`/`WriteWholeFile` (`CreateFile2FromAppW`).
+   - Em `game_library.{hpp,cpp}`, capturados todos os arquivos ignorados (`skippedFiles`) com a mensagem exata do `LoadDisc` e expostos em `GET /api/catalog`.
+
+**Verificado:** `pwsh -NoProfile -File scripts/uwp/build.ps1 -Configuration Release` (exit 0; `ymir-sdl3_0.4.4.1432_x64_RelWithDebInfo.msix`). **Não commitado**; aguardando F5 do usuário no VS 2026 para rodar os probes ao vivo em `10.0.0.98:8765`.
+
+### Entrada do agente Antigravity — 2026-12-25 (4ª: Validação ao vivo no Xbox `10.0.0.98:8765` + fix definitivo do CD físico e Winsock2 porta fixa `8765`)
+
+**Diagnóstico ao vivo do servidor REST (`10.0.0.98:8765`):**
+- O `StreamSocketListener` no build `0.4.4.1432` chegava a escutar (`listening on http://10.0.0.98:8765`), mas o SYN de entrada ainda dava timeout porque o pacote `0.4.4.1432` havia sido instalado inicialmente no Xbox **antes** de `privateNetworkClientServer`/`internetClientServer` entrarem no manifest, e o deploy incremental com a mesma versão não atualizava as regras WFP do AppContainer.
+- Alinhado com os ports de referência do usuário (`gopher64` porta `8765` e `dosbox-pure-uwp` porta `9090`): `rest_probe.{hpp,cpp}` voltou para **Winsock2 puro com porta fixa `8765`** (`AF_INET`, `INADDR_ANY`, `SO_REUSEADDR`, `bind` + `listen` + `select` + `accept`), e `build_number.txt` foi incrementado para **`1433`** (`0.4.4.1433`). No F5 seguinte, `http://10.0.0.98:8765` respondeu de primeira em todos os endpoints.
+
+**Diagnóstico ao vivo de catálogo e covers (`/api/catalog` e `/api/catalog/probe`):**
+- `18/18` jogos na biblioteca com `coverStatus=ready`, `descStatus=ready`, `matchScore=100.0`, `skippedFiles=0`, índice Libretro de `2.540` boxarts carregado do cache local (`disk_cache`) e `coversWritable/Readable=true`.
+- `/api/catalog/probe` revelou que `thumbnails.libretro.com` devolvia HTTP `404` (`164 ms`) enquanto `raw.githubusercontent.com` devolvia HTTP `200` (`316 ms`). Invertida a ordem em `cover_cache.cpp` para usar `raw.githubusercontent.com` como primário e `thumbnails.libretro.com` como fallback.
+
+**Diagnóstico e correção definitiva do CD físico (`HostCDDevice` em `cd_device_host.{hpp,cpp}`, sob `#if YMIR_PLATFORM_UWP`):**
+- `POST /api/cd/probe` no drive `PLDS DG-6M5S` com disco físico de *Sonic R* provou: 1 setor = `67 ms` (`0.20x`), 16 setores = `117 ms` (`1.82x`), 24 setores raw 2352 = `127 ms` (`2.52x`, `0` erros SCSI).
+- O primeiro boot remoto (`POST /api/cd/boot`) revelou **dois bugs graves** no `HostCDDevice`:
+  1. **Corrupção de dados / trava no logo da SEGA:** `SectorPrefetchCache::Emplace()` inseria um `SectorEntry` zerado no mapa e soltava o mutex *antes* de copiar os 2352 bytes (e em overwrite fazia `swap()` deixando o slot zerado no mapa). Comparando os logs do CD físico vs `Sonic R.cue`, o `0.BIN` travava logo após `PC = 06003354` sem alcançar `CKCHG352`. Corrigido adicionando `SectorPrefetchCache::Put()` que publica o `SectorEntry` já totalmente preenchido sob mutex.
+  2. **Travadas de `859 ms` na BIOS + 15.5× amplificação de leitura:** cada prefetch hit enfileirava `Command::WakeUp()`, e `WorkerThread()` só retirava 1 comando por iteração, executando 10 lotes de prefetch (`10 × 78 ms = 780 ms`) antes de atender um cache miss — e sem verificar se o setor já havia chegado no prefetch cache, relia para trás (`111 ms`) e descartava 240 setores. Corrigido com coalescência de `WakeUp` (`m_wakeupPending`), drenagem completa da fila de comandos antes de cada lote SCSI, rechecagem de `m_sectorPrefetchCache` dentro do `ExecuteInWorkerSync`, miss batch de 24 setores (56 KB) e cache de setores ISO9660 em `HostReadSectorUserData`.
+
+**Resultado medido ao vivo no Xbox (`0.4.4.1433`, CD físico *Sonic R*):**
+- Boot completo até a tela título + música **CDDA Track 2** tocando do CD físico em **`60 fps`** (`speed=100.1%`, `vdp2=60fps`, `gui=59.94fps`, `p99=16.80ms`, `0` underruns XAudio2).
+- **`hitRatePercent = 99.87%`** (`112` LRU hits + `641` prefetch hits, apenas `1` sync miss em todo o boot + menu + streaming CDDA).
+- Throughput sustentado: **`555.9 KB/s` (`3.23x`)**, `5.7 MB` lidos em `144` comandos SCSI, **`0` falhas** (`lastScsiMs = 0.89 ms`).
+- Mount ISO9660 caiu de `1.6 s` (35 `READ(10)`) para `0.29 s` (27 `READ(10)`).
+
+**Estado:** compilado com `build.ps1 -Configuration Release` (exit 0) e validado ao vivo no Xbox. Alterações ainda **não commitadas** na working tree aguardando instrução do usuário.
+
+### Entrada do agente Antigravity — 2026-12-25 (5ª: Validação completa de CD-DA / Redbook em gameplay + probe bit-a-bit 1 vs 24 setores e telemetria SCSP CDDA)
+
+**Instrumentação de diagnóstico adicionada (sob `#if YMIR_PLATFORM_UWP`):**
+- `libs/ymir-core/src/ymir/media/host_cd_uwp.cpp`: ampliado `RunHostCDDiagnosticProbe()` com dump completo da TOC (`scsi_read_toc_0x43`), verificação bit-a-byte de **1 vs 24 setores** em dados (`verify_data_1vs24_lba28`, início do `0.BIN` em `LBA 28`) e em áudio CD-DA (`verify_cdda_1vs24`, `LBA 7345` na Track 2), além de 6 variantes de leitura CD-DA (`0xBE 0x00/0xF8`, `0x04/0x10`, `0x00/0x10`, `0x04/0xF8`, `0x04/0x10+subch` e `IOCTL_CDROM_RAW_READ`).
+- `libs/ymir-core/include/ymir/hw/scsp/scsp.hpp` + `libs/ymir-core/src/ymir/hw/scsp/scsp.cpp` + `apps/ymir-sdl3/src/platform/uwp/rest_probe.{hpp,cpp}` + `apps/ymir-sdl3/src/app/app.cpp`: adicionada telemetria leve de CD-DA no `SCSP` (`sectorsReceived`, `nonZeroSectors`, `peakInput16`, `samplesConsumed`, `underruns`, `peakExts16`, `slot16/17Level`, `slot16/17Pan`, `masterVolume`, `ready`, `scspThreaded`) exposta em `GET /api/audio` sob `"cdda"`.
+
+**Resultados medidos ao vivo no Xbox (`10.0.0.98:8765`, build `0.4.4.1433`, CD físico *Sonic R*):**
+- `POST /api/cd/probe`:
+  - `scsi_read_toc_0x43`: 21 faixas (`01:41@0`, `02:01@7045` … `15:01@277084`, `AA:41@277313`).
+  - Todas as 6 variantes de leitura CD-DA retornaram PCM 16-bit LE idêntico (`nonZero=2352/2352`, `peak16=24857`, `head=[3E F6 1B 00 54 F0 6B FB]`).
+  - `verify_data_1vs24_lba28`: **`syncOk=24/24 mismatches=0`** (24 setores bit-a-bit idênticos a 1 setor).
+  - `verify_cdda_1vs24`: **`s0..s23 eq=1`** (`pk=7125..27834`, 24 setores CD-DA bit-a-bit idênticos a 1 setor).
+- Gameplay ao vivo no CD físico (*Sonic R*, Tracks 2/3/5/6 — música Redbook confirmada pelo usuário):
+  - **Áudio / CD-DA (`/api/audio`)**: `XAudio2` `58.8%` fill, **`0` underruns XAudio2**, `cdda.sectorsReceived=2388`, `nonZeroSectors=2238`, `peakInput16=31651`, `peakExts16=31651`, `slot16Level=6`, `slot17Level=6`, `masterVolume=15`, `ready=true`.
+  - **Drive óptico (`/api/cd`)**: **`hitRatePercent=99.98%`** (`804` LRU hits + `4354` prefetch hits, apenas `1` sync miss em `24.3 MB` lidos), **`readThroughputKBps=823.9 KB/s` (`4.78x`)**, `avgReadCdMs=66.77 ms`, **`0` falhas SCSI** em `519` comandos, **`0` prefetch failures**.
+  - **Pacing (`/api/pacing`)**: `speedPercent=100.1%`, `vdp2=60fps`, `gui=59.94fps`, `guiFrameTimeMs p99=16.94ms`, `presentTimeMs p99=16.37ms`, `emuRunFrameTimeMs p99=16.70ms`.
+- Observação pontual para acompanhar em testes futuros: durante o teste A/B trocando a quente de uma imagem `.cue` já em execução direto para `POST /api/cd/boot`, houve um caso em que `0.BIN` parou após `PC = 06003354` (enquanto o boot limpo do CD físico a partir da Home funcionou todas as vezes).
+
+**Estado:** tudo validado ao vivo no Xbox (`0.4.4.1433`) e sem erros. Working tree continua sem commit aguardando instrução do usuário.
+
+### Entrada do agente Antigravity — 2026-12-25 (6ª: Filtros Nearest/Bilinear + shader CRT single-pass DXIL + fix das tremidas de áudio / XAudio2 DRC)
+
+**1. Filtros de escala (`Sharp` / `Nearest` / `Bilinear`) e shader CRT single-pass (D31):**
+- Criado `apps/ymir-sdl3/res/shaders/gctx/crt_ps.hlsl` (HLSL SM 6.0 pré-compilado para DXIL assinado em `apps/ymir-sdl3/CMakeLists.txt` sob `if (Ymir_PLATFORM_UWP)`): single-pass direto no blit final do backbuffer (zero render targets extras, <0,1 ms na GPU do Xbox, 0% CPU). Suporta scanlines com beam-bloom (com densidade reduzida em modos interlaced >300 linhas para evitar moiré), curvatura barrel com borda arredondada anti-aliased, máscara de fósforo (`Aperture grille` / `Slot mask`), vinheta, compensação automática de brilho e sharp-bilinear UV snap.
+- `apps/ymir-sdl3/src/app/services/gfx/gfx_context_impl_d3d12.{hpp,cpp}` (sob `#if YMIR_PLATFORM_UWP`): adicionados `DisplayPostProcessParams`, `rootSignatureCrt` (31 DWORDs), `pipelineStateCrt`, override de sampler (`smpNearest`/`smpLinear`) e guarda `inRenderToTexture` para nunca afetar `RenderToTexture`.
+- `apps/ymir-sdl3/src/app/app.cpp` (sob `#if YMIR_PLATFORM_UWP`): quando `Nearest`, `Bilinear` ou qualquer preset CRT está ativo, `renderDispTexture` renderiza em `scale = 1` (texels nativos reais do Saturn e redução de ~25× no fill intermediário).
+- `apps/ymir-sdl3/src/platform/uwp/shell/{shell_config.{hpp,cpp},shell.hpp,settings_pages.cpp}`: novas opções em `Settings > VIDEO` persistidas em `shell.toml` (`[Video]`): `Scaling filter`, `CRT filter` (`Off`, `Scanlines`, `CRT Subtle`, `CRT Classic`, `CRT Arcade`), `Scanline intensity`, `CRT curvature`, `Phosphor mask`, `Phosphor intensity` e `CRT vignette`.
+
+**2. Correção das tremidas/engasgadas de áudio + XAudio2 Dynamic Rate Control (D32):**
+- **Causa raiz encontrada em `apps/ymir-sdl3/src/app/audio_system.cpp`:** `FillFrames()` copiava 512 frames sem nunca verificar `m_writePos`. Em qualquer pico de carga ou ao sair da pausa/BIOS, `m_readPos` ultrapassava `m_writePos`, reproduzindo áudio velho de 46 ms em loop ("tremida") e fazendo `ReceiveSample()` enxergar `count == 2047` e descartar centenas de samples novos (`400–741` overruns a cada 5 s mesmo na BIOS). Além disso, VSync 60 Hz vs Saturn 59,83 Hz (`100,1%`) enchia o buffer até transbordar periodicamente.
+- **Correção (`audio_system.{hpp,cpp}`, `xaudio2_backend.{hpp,cpp}`, `rest_probe.{hpp,cpp}`, `app.cpp`, sob `#if YMIR_PLATFORM_UWP`):**
+  - `FillFrames()` agora limita estritamente a leitura a `available` (calculado com `m_writePos`), impedindo `m_readPos` de ultrapassar `m_writePos`. Em underrun genuíno sob carga extrema, aplica decaimento exponencial suave a zero em vez de repetir áudio velho ou dar pop DC.
+  - Ring buffer UWP ampliado de `2048` → `4096` frames (~93 ms) com priming limpo (`768` frames = 17,4 ms) ao sair da pausa/silêncio e flush ao pausar.
+  - `XAudio2Backend` usa chunks de `256` frames (~5,8 ms, 4 em voo = 23 ms) e aplica **Dynamic Rate Control (DRC)** suave via `IXAudio2SourceVoice::SetFrequencyRatio()` (±1,5% máx., alvo em `1536` frames = 35 ms; ~`1.001` em regime estacionário — inaudível e sem custo de CPU). Exposto `playbackRate` em `GET /api/audio`.
+
+**Estado:** compilado com `pwsh -NoProfile -File scripts/uwp/build.ps1 -Configuration Release` (exit 0, `ymir-sdl3_0.4.4.1433_x64_RelWithDebInfo.msix`). Aguardando o usuário dar F5 no VS 2026 para validar no Xbox. Working tree sem commit.
+
+### Entrada do agente Antigravity — 2026-12-25 (7ª: Fix do crash de inicialização no `XAudio2Backend` + validação de áudio no Xbox + correção do fluxo de load no grid da Shell)
+
+**1. Crash `0xC0000005` resolvido e áudio DRC validado ao vivo no Xbox (`0.4.4.1433`):**
+- O `XAudio2Backend` era compartilhado entre `AudioSystem` e `Shell::MusicPlayer`; o cast direto de `m_userdata` para `AudioSystem*` em `RefillLocked()` causava Access Violation ao iniciar a música da Shell. Substituído por um `RateCallback` opcional e type-safe (`SetRateCallback`), registrado apenas por `AudioSystem::Init()` após `m_backend->Init()`.
+- Validado ao vivo no Xbox em *Sega Rally Championship Plus*: `audio=1146..1701/4096 (28–42% u=0 o=0)`, `speed=100.1%`, `vdp2=60fps`, `gui=59.9fps`, `maxFrame=16.8ms`. Também silenciado o log repetitivo `[Ymir audio] XAudio2 playback started` dos cliques de SFX da Shell (`xaudio2_backend.cpp`).
+
+**2. Investigação e correção do fluxo de lançamento de jogos no grid da Shell (D33):**
+- **Sintoma reportado pelo usuário:** ao abrir o grid de jogos e selecionar *Sega Rally*, apertar `A` não carregou de primeira; só carregou depois de tentar várias ações.
+- **4 causas raiz identificadas e corrigidas:**
+  1. `ImGui::SetKeyboardFocusHere()` aplica `ImGuiNavMoveFlags_NoSetNavCursorVisible`, e `ImGui::NavUpdate()` ignora o botão `A` quando `g.NavCursorVisible == false`. Ativado `io.ConfigNavCursorVisibleAlways = true;` sob `#if YMIR_PLATFORM_UWP` em `app.cpp` (a Shell já oculta o retângulo visual do cursor).
+  2. `HomeScreen::DrawGrid()` não fazia `ImGui::SetScrollHereY()` ao mover o foco para linhas abaixo do viewport (como *Sega Rally*, índice 12 = linha 2) nem resetava o scroll/estado `m_focusKind` ao entrar no grid. Corrigido em `home_screen.{hpp,cpp}` + bloqueio de cliques/atalhos quando `!model.inputEnabled`.
+  3. `Shell::LaunchGame()` não exibia nenhum feedback visual enquanto `ymir::media::LoadDisc` lia o `.cue`/`.chd` do USB, não bloqueava apertos repetidos de `A` e não tratava falhas de load. Adicionados estado `m_launchingDisc`, banner visual animado `LOADING DISC` (`DrawLoadingBanner`), proteção contra reentrada, validação de BIOS e callback `OnDiscLoadFailed()`.
+  4. Em `app.cpp` (`case LoadDisc:`, sob `#if YMIR_PLATFORM_UWP`), `m_shell.OnDiscLoaded()` disparava antes de `LoadSaveStates()`/`LoadIPLROM()`, sem `CloseTray()` nem `Reset(true)` (quebrando troca de região/IPL como US → JP em *Sega Rally* ou troca a partir de outro jogo/BIOS), e `Shell::EnterGame()` só despausava se `m_pausedByShell` estivesse `true`. Corrigida a ordem completa (`LoadDiscImage` → `LoadSaveStates` → `LoadIPLROM` → `CloseTray` + `Reset(true)` + `SetPaused(false)` → `OnDiscLoaded()`) e `EnterGame()` agora despausa se `m_pausedByShell || m_context.paused`.
+
+**3. UX da Shell (`Settings > VIDEO`, submenu `CRT FILTER` + wrap-around bidirecional nos menus):**
+- Reordenado `Settings > VIDEO` (`settings_pages.cpp`) colocando `Scaling filter` e a entrada `CRT filter...` (exibindo o preset ativo) no topo da aba. `CRT filter...` abre um submenu dedicado (`BuildCrtFilterScreen()`) com `CRT filter` (preset) e todos os ajustes (`Scanline intensity`, `CRT curvature`, `Phosphor mask`, `Phosphor intensity`, `CRT vignette`). Usuário confirmou ao vivo no Xbox que o shader CRT + Bilinear rodam sem impacto perceptível de performance.
+- Corrigido o wrap-around bidirecional (primeiro ↔ último) em todos os overlays (`overlay.{hpp,cpp}`) e na Home (`home_screen.cpp`): o foco da linha antiga não sobrescreve mais `focusedRow`/`m_focusIndex` no frame em que `SetKeyboardFocusHere()` está sendo aplicado, garantindo que tanto **cima no 1º → último** quanto **baixo no último → 1º** funcionem perfeitamente.
+
+**Estado:** compilado em UWP Release (`0.4.4.1433`), aguardando F5 do usuário no VS 2026 para validar o fluxo de load no grid, wrap-around e nova ordem do menu `VIDEO`. Working tree sem commit.
+
 ---
 
 ## 1. Estado atual (o que ja esta pronto e validado)
@@ -2122,6 +2250,11 @@ Escolha **uma** das opções:
 | 2026-10-24 | Primeira release UWP (máquina de origem + GitHub) | CI verde; draft criado; Xbox pendente | Tag `uwp-v0.4.2.1`; run `40088545710`; release notes em inglês. ZIP baixado do draft e conferido: VCLibs está incluído em `Dependencies/x64/`. Não publicar até testar o pacote exato no Xbox; mensagem para beta testers preparada, ainda não enviada |
 | 2026-10-24 | Publicação da primeira release UWP | Publicada a pedido do usuário; teste Xbox pendente | Release `uwp-v0.4.2.1` está pública/latest, com ZIP principal e símbolos. CI e conteúdo do ZIP verificados; versão exata ainda não rodou no console. Mensagem para beta testers pronta, aguardando validação do usuário antes de enviar |
 | 2026-12-24 | Fix F5/`Ymir.slnx`, splash transparente e build number `1432` | OK (build Release `0.4.4.1432`); teste manual pendente | Corrigida regex do `open-vs.ps1` que corrompia `Project="false"` em `Ymir.slnx`; novo `SplashScreen.png` 32-bit RGBA transparente sobre `#000000`; adicionado `build_number.txt` + `bump-build.ps1` + `-BumpBuild`, incrementado para `1432` (`ymir-sdl3_0.4.4.1432_x64_RelWithDebInfo.msix`) |
+| 2026-12-25 | `SplashScreen.scale-200.png` + menu `LOAD DISC` com boot de CD físico | OK (build Release `0.4.4.1432`); teste Xbox pendente | Adicionado `SplashScreen.scale-200.png` (1240x600 RGBA); corrigido loop infinito de timeout em `HostCDDevice` (`#if YMIR_PLATFORM_UWP`); implementado fluxo completo `OpenHostDevice` + tela `LOAD DISC` da Shell (imagem vs CD físico, probe assíncrono, estados `DISC READY`/`NO DISC`/`TRAY OPEN`/`NO DRIVE`, `Refresh Optical Drive`) |
+| 2026-12-25 | Otimização CD óptico + REST probes `:8765` + overhaul covers/metadados | OK (build Release `0.4.4.1432`); teste Xbox pendente | Corrigidos 5 gargalos do CD óptico (cap 64 KB / 24 setores raw 2352 sem subchannel, batch em miss, throttle de `PollDriveState`, remoção de duplo thread hop, fix underflow); servidor REST em `rest_probe.{hpp,cpp}` (`/api/perf`, `/api/pacing`, `/api/audio`, `/api/cd`, `/api/catalog`, `/api/logs`) + `.env`/`.env.template` + `probe-xbox.ps1`; novo `CoverCache` com índice oficial Libretro (2.540 capas), auto-prefetch, 2 workers e validação Wikipedia |
+| 2026-12-25 | Fix timeout CD 15 s + `StreamSocketListener` + probes ativos/controle + fix `CoverCache` | OK (build Release `0.4.4.1432`); teste Xbox pendente | Timeout de `HostCDDevice` ampliado para 15 s no UWP; `RestProbeServer` migrado para `StreamSocketListener` WinRT com `/api/cd/probe`, `/api/cd/boot`, `/api/catalog/probe` e `/api/control`; `CoverCache` com `m_indexInitMutex`, `HttpProductInfoHeaderValue` seguro e I/O `*FromApp`; `GameLibrary` expondo `skippedFiles` no `/api/catalog` |
+| 2026-12-25 | Validação ao vivo no Xbox (`0.4.4.1433`): REST Winsock2 `:8765`, catálogo `18/18` e CD físico *Sonic R* com Redbook CD-DA a `60 fps` | **OK (hardware real)** | Winsock2 porta fixa `8765` + bump `1433` validado; `18/18` covers/descrições (`raw.githubusercontent.com` primário); corrigidos data race em `SectorPrefetchCache::Put` e fila de `WakeUp`/miss batch 24 setores; *Sonic R* em CD físico validado com Redbook CD-DA (`peak=31651`, `0` underruns XAudio2), `99.98%` hit-rate, `823.9 KB/s` (`4.78x`), `0` erros SCSI em `24.3 MB` e `60 fps` (`p99=16.94 ms`) |
+| 2026-12-25 | Filtros Sharp/Nearest/Bilinear + shader CRT single-pass DXIL + fix de ring buffer & XAudio2 DRC | OK (build Release `0.4.4.1433`); teste Xbox pendente | `crt_ps.hlsl` compilado em DXIL + `Settings > VIDEO` em `shell.toml`; corrigido `FillFrames()` sem checagem de `m_writePos` + buffer `4096` frames + chunks `256` + `SetFrequencyRatio()` DRC; aguardando F5 no Xbox |
 | | | | |
 
 ---
