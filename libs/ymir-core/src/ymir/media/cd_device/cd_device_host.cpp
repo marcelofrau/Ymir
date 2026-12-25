@@ -62,8 +62,17 @@ HostCDDevice::HostCDDevice(std::string path, std::chrono::milliseconds timeout,
     using namespace std::chrono_literals;
     using clk = std::chrono::steady_clock;
     const auto t0 = clk::now();
+#if YMIR_PLATFORM_UWP
+    // Xbox optical drives can take several seconds to spin up a physical CD, read the TOC, and walk the ISO9660
+    // filesystem; the desktop 1000ms default times out and disconnects before InitializeWorkerDiscInfo() finishes.
+    const auto effectiveTimeout = std::max(timeout, std::chrono::milliseconds{15000});
+    const auto deadline = t0 + effectiveTimeout;
+    // Upstream compares `t0 < deadline` (constant), which hangs forever when the drive never leaves Unknown.
+    while (clk::now() < deadline) {
+#else
     const auto deadline = t0 + timeout;
     while (t0 < deadline) {
+#endif
         if (PollDriveState() != DriveState::Unknown) {
             break;
         }
@@ -193,6 +202,9 @@ auto HostCDDevice::GetCachedSector(uint32 frameAddress) -> std::shared_ptr<Secto
     // Look in LRU cache
     std::shared_ptr<SectorEntry> entry = m_sectorCache.Get(frameAddress);
     if (entry != nullptr) {
+#if YMIR_PLATFORM_UWP
+        host::RecordHostCDLruHit(frameAddress, m_sectorCache.Size(), m_sectorCache.GetCapacity());
+#endif
         devlog::trace<grp::cache>("{:06X} found in LRU cache", frameAddress);
         return entry;
     }
@@ -203,13 +215,64 @@ auto HostCDDevice::GetCachedSector(uint32 frameAddress) -> std::shared_ptr<Secto
         // Found it; move to main LRU cache
         m_sectorCache.Put(frameAddress, entry);
         m_sectorPrefetchCache.Evict(frameAddress);
+#if YMIR_PLATFORM_UWP
+        static constexpr uint32 kUwpPrefetchCapacity = 256;
+        static constexpr uint32 kUwpMaxSectorFetchSize = 24;
+        const size_t remainingPrefetch = m_sectorPrefetchCache.Size();
+        // Coalesce WakeUp commands so we never pile up dozens of WakeUps ahead of a synchronous miss/seek command.
+        if (remainingPrefetch <= kUwpPrefetchCapacity - kUwpMaxSectorFetchSize &&
+            !m_wakeupPending.exchange(true, std::memory_order_acq_rel)) {
+            EnqueueCommand(Command::WakeUp());
+        }
+        host::RecordHostCDPrefetchHit(frameAddress, m_sectorCache.Size(), m_sectorCache.GetCapacity(),
+                                      remainingPrefetch, kUwpPrefetchCapacity);
+#else
         EnqueueCommand(Command::WakeUp()); // unblocks the worker thread immediately
+#endif
         devlog::trace<grp::cache>("{:06X} found in prefetch cache; LRU cache usage: {} of {}", frameAddress,
                                   m_sectorCache.Size(), m_sectorCache.GetCapacity());
         return entry;
     }
 
     // Not found in either cache
+#if YMIR_PLATFORM_UWP
+    const auto missStart = std::chrono::steady_clock::now();
+    uint32 batchRead = 0;
+    bool hitAfterWait = false;
+    entry = ExecuteInWorkerSync([&]() -> std::shared_ptr<SectorEntry> {
+        // The worker thread may have just finished prefetching this exact sector while we waited on the queue.
+        // Promote it immediately instead of seeking backwards and flushing the prefetch buffer.
+        if (auto pref = m_sectorPrefetchCache.Get(frameAddress); pref != nullptr) {
+            m_sectorCache.Put(frameAddress, pref);
+            m_sectorPrefetchCache.Evict(frameAddress);
+            hitAfterWait = true;
+            return pref;
+        }
+        // Read a full 24-sector batch (56,448 bytes < 64 KB Xbox SCSI limit) in a single transfer so sequential
+        // reads hit memory immediately while the background prefetcher runs ahead of Saturn's 2x rate.
+        static constexpr uint32 kUwpMissBatchSize = 24;
+        auto first = HostReadMissBatch(frameAddress, kUwpMissBatchSize, batchRead);
+        if (first != nullptr) {
+            m_threadState.nextSector = frameAddress + batchRead;
+            m_threadState.readSectors = true;
+            m_sectorCache.Put(frameAddress, first);
+        } else {
+            devlog::trace<grp::cache>("{:06X} could not be read", frameAddress);
+        }
+        return first;
+    });
+    if (hitAfterWait) {
+        host::RecordHostCDPrefetchHit(frameAddress, m_sectorCache.Size(), m_sectorCache.GetCapacity(),
+                                      m_sectorPrefetchCache.Size(), 256);
+    } else {
+        const uint64 waitUs = static_cast<uint64>(
+            std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - missStart)
+                .count());
+        host::RecordHostCDCacheMiss(frameAddress, waitUs, batchRead, m_sectorCache.Size(), m_sectorCache.GetCapacity(),
+                                    m_sectorPrefetchCache.Size(), 256);
+    }
+    return entry;
+#else
     return ExecuteInWorkerSync([&]() -> std::shared_ptr<SectorEntry> {
         // Reconfigure prefetcher
         StartPrefetcher(frameAddress + 1);
@@ -226,6 +289,7 @@ auto HostCDDevice::GetCachedSector(uint32 frameAddress) -> std::shared_ptr<Secto
                                   m_sectorCache.GetCapacity());
         return entry;
     });
+#endif
 }
 
 void HostCDDevice::EnqueueCommand(Command &&cmd) {
@@ -268,10 +332,115 @@ void HostCDDevice::WorkerThread() {
     ts.driveState = host::PollDriveState(m_devHandle);
     InitializeWorkerDiscInfo();
 
+#if YMIR_PLATFORM_UWP
+    auto lastDrivePoll = std::chrono::steady_clock::now();
+    bool forceDrivePoll = false;
+#endif
+
     Command cmd{};
     bool running = true;
     while (running) {
         // TODO: make this configurable
+#if YMIR_PLATFORM_UWP
+        // 24 * 2352 = 56,448 bytes, safely below Xbox's 64 KB IOCTL_SCSI_PASS_THROUGH limit.
+        static constexpr uint32 kMaxSectorFetchSize = 24;
+        static constexpr uint32 kSectorPrefetchCapacity = 256;
+        auto calcPrefetch = [&]() -> std::pair<bool, uint32> {
+            const size_t currentPrefetchSize = m_sectorPrefetchCache.Size();
+            const uint32 freeSlots = currentPrefetchSize < kSectorPrefetchCapacity
+                                         ? static_cast<uint32>(kSectorPrefetchCapacity - currentPrefetchSize)
+                                         : 0u;
+            const uint32 fetchSize = std::min(kMaxSectorFetchSize, freeSlots);
+            const bool shouldRead =
+                ts.readSectors &&
+                (freeSlots >= kMaxSectorFetchSize || (freeSlots > 0 && currentPrefetchSize < kMaxSectorFetchSize));
+            return {shouldRead, fetchSize};
+        };
+
+        auto [shouldReadBeforeCmds, unusedFetchSize] = calcPrefetch();
+        (void)unusedFetchSize;
+
+        // Drain ALL pending commands before starting another SCSI prefetch batch so a synchronous cache miss or seek
+        // never stalls behind queued WakeUp commands or multiple prefetch batches.
+        bool dequeued = shouldReadBeforeCmds ? m_workQueue.try_dequeue(m_ctokWorkQueue, cmd)
+                                             : m_workQueue.wait_dequeue_timed(m_ctokWorkQueue, cmd, 1s);
+
+        while (dequeued) {
+            using CmdType = Command::Type;
+            switch (cmd.type) {
+            case CmdType::WakeUp: m_wakeupPending.store(false, std::memory_order_release); break;
+            case CmdType::SeekFrameAddress: //
+            {
+                const auto seekData = std::get<Command::SeekData>(cmd.data);
+                const uint32 frameAddress = std::max(seekData.target.frameAddress, 150u);
+                SetSeekResult(seekData.counter, frameAddress);
+                break;
+            }
+            case CmdType::SeekTrackIndex: //
+            {
+                const auto seekData = std::get<Command::SeekData>(cmd.data);
+                const TrackInfo *trackInfo = ts.toc.GetTrackInfoForNumber(seekData.target.track);
+                if (trackInfo != nullptr) {
+                    if (seekData.target.index == 1) {
+                        SetSeekResult(seekData.counter, trackInfo->startFrameAddress);
+                    } else {
+                        const uint8 track = seekData.target.track;
+                        const uint8 index = seekData.target.index;
+
+                        if (auto it = ts.indexFADs.find({track, index}); it != ts.indexFADs.end()) {
+                            SetSeekResult(seekData.counter, it->second);
+                        } else {
+                            uint32 lbFAD = trackInfo->startFrameAddress;
+                            uint32 ubFAD = trackInfo->endFrameAddress + 1u;
+                            uint32 frameAddress = (lbFAD + ubFAD) >> 1u;
+
+                            std::array<uint8, 2352> sectorBuffer{};
+                            DiscPosition pos{};
+                            while (lbFAD != ubFAD) {
+                                if (!HostReadSectorAndPosition(frameAddress, sectorBuffer, pos)) {
+                                    frameAddress = 0xFFFFFF;
+                                    break;
+                                }
+
+                                const uint8 posTrack = util::from_bcd(pos.track);
+                                const uint8 posIndex = util::from_bcd(pos.index);
+                                if (posTrack > track || (posTrack == track && posIndex >= index)) {
+                                    ubFAD = frameAddress;
+                                } else if (posTrack < track || (posTrack == track && posIndex < index)) {
+                                    lbFAD = frameAddress + 1u;
+                                }
+                                frameAddress = (lbFAD + ubFAD) >> 1u;
+                            }
+
+                            SetSeekResult(seekData.counter, frameAddress);
+                            if (frameAddress != 0xFFFFFF) {
+                                ts.indexFADs.insert({{track, index}, frameAddress});
+                            }
+                        }
+                    }
+                } else {
+                    SetSeekResult(seekData.counter, ts.toc.GetLeadOutFrameAddress());
+                }
+                break;
+            }
+            case CmdType::StopPrefetcher: StopPrefetcher(); break;
+            case CmdType::InvokeFunction: std::get<Command::FunctionData>(cmd.data).function(); break;
+            case CmdType::InvokeFunctionWithResult: std::get<Command::FunctionData>(cmd.data).function(); break;
+            case CmdType::Quit: running = false; break;
+            }
+
+            if (!running) {
+                break;
+            }
+            dequeued = m_workQueue.try_dequeue(m_ctokWorkQueue, cmd);
+        }
+
+        if (!running) {
+            break;
+        }
+
+        const auto [shouldReadSectors, sectorFetchSize] = calcPrefetch();
+#else
         static constexpr uint32 kMaxSectorFetchSize = 16;
         static constexpr uint32 kSectorPrefetchCapacity = 32;
         const uint32 sectorFetchSize = kSectorPrefetchCapacity - m_sectorPrefetchCache.Size();
@@ -360,18 +529,47 @@ void HostCDDevice::WorkerThread() {
             case CmdType::Quit: running = false; break;
             }
         }
+#endif
 
         // Read and cache sectors + positions if requested
+        bool prefetchedOk = false;
         if (shouldReadSectors) {
-            uint32 numSectors;
+            uint32 numSectors = 0;
             if (HostPrefetchSectors(ts.nextSector, sectorFetchSize, numSectors)) {
                 ts.nextSector += numSectors;
+                prefetchedOk = true;
+#if YMIR_PLATFORM_UWP
+                host::RecordHostCDPrefetchBatch(ts.nextSector, numSectors, true, m_sectorPrefetchCache.Size(),
+                                                kSectorPrefetchCapacity, ts.readSectors);
+#endif
             } else {
                 // Could not read any sectors or reached a terminal condition; stop reading
                 ts.readSectors = false;
+#if YMIR_PLATFORM_UWP
+                forceDrivePoll = true;
+                host::RecordHostCDPrefetchBatch(ts.nextSector, 0, false, m_sectorPrefetchCache.Size(),
+                                                kSectorPrefetchCapacity, ts.readSectors);
+#endif
             }
         }
 
+#if YMIR_PLATFORM_UWP
+        // Do not hammer the Xbox optical drive with PollDriveState on every sector read/wakeup; poll at most once per
+        // second when idle, or immediately after a read error.
+        const auto now = std::chrono::steady_clock::now();
+        if (!prefetchedOk && (forceDrivePoll || (now - lastDrivePoll) >= 1s)) {
+            forceDrivePoll = false;
+            lastDrivePoll = now;
+            const DriveState prevDriveState = ts.driveState;
+            ts.driveState = host::PollDriveState(m_devHandle);
+
+            if (prevDriveState != ts.driveState &&
+                (prevDriveState == DriveState::MediaPresent || ts.driveState == DriveState::MediaPresent)) {
+                InitializeWorkerDiscInfo();
+            }
+        }
+#else
+        (void)prefetchedOk;
         const DriveState prevDriveState = ts.driveState;
         ts.driveState = host::PollDriveState(m_devHandle);
 
@@ -379,6 +577,7 @@ void HostCDDevice::WorkerThread() {
             (prevDriveState == DriveState::MediaPresent || ts.driveState == DriveState::MediaPresent)) {
             InitializeWorkerDiscInfo();
         }
+#endif
     }
 
     ClearWorkerDiscInfo();
@@ -390,7 +589,23 @@ void HostCDDevice::InitializeWorkerDiscInfo() {
     std::unique_lock lock{ts.mtxDiscInfo};
 
     m_sectorPrefetchCache.Flush();
+#if YMIR_PLATFORM_UWP
+    ts.fsUserDataCache.clear();
+#endif
     if (ts.driveState == DriveState::MediaPresent) {
+#if YMIR_PLATFORM_UWP
+        // Load TOC first so MakeDiscPositionFromTOC is ready for sector 150 and raw 2352-byte reads work even on
+        // Xbox drives that refuse or throttle P-W subchannel requests.
+        host::SetHostCDReadMode("raw2352");
+        ts.toc.LoadFrom(HostReadTOC());
+        std::array<uint8, 2352> headerSector{};
+        DiscPosition pos{};
+        if (HostReadSectorAndPosition(150u, headerSector, pos)) {
+            ts.header.ReadFrom(std::span{headerSector}.subspan(0x10));
+        } else {
+            ts.header.Invalidate();
+        }
+#else
         std::array<uint8, 2352> headerSector{};
         DiscPosition pos{};
         if (HostReadSectorAndPosition(150u, headerSector, pos)) {
@@ -399,6 +614,7 @@ void HostCDDevice::InitializeWorkerDiscInfo() {
             ts.header.Invalidate();
         }
         ts.toc.LoadFrom(HostReadTOC());
+#endif
         if (ts.fs.Read(m_fsReader)) {
             devlog::info<grp::host>("Filesystem built successfully");
         } else {
@@ -411,6 +627,9 @@ void HostCDDevice::InitializeWorkerDiscInfo() {
         devlog::info<grp::host>("Disc absent - filesystem cleared");
     }
     ts.indexFADs.clear();
+#if YMIR_PLATFORM_UWP
+    ts.fsUserDataCache.clear();
+#endif
     ts.discInfoChanged.store(true, std::memory_order_release);
     ts.mediaStateChanged.store(true, std::memory_order_release);
     ts.targetDriveState = ts.driveState;
@@ -433,6 +652,9 @@ void HostCDDevice::ClearWorkerDiscInfo() {
     ts.toc.Clear();
     ts.fs.Clear();
     ts.indexFADs.clear();
+#if YMIR_PLATFORM_UWP
+    ts.fsUserDataCache.clear();
+#endif
     ts.discInfoChanged.store(true, std::memory_order_release);
     ts.mediaStateChanged.store(true, std::memory_order_release);
     ts.targetDriveState = ts.driveState;
@@ -568,6 +790,17 @@ std::vector<TOCEntry> HostCDDevice::HostReadTOC() const {
 
 bool HostCDDevice::HostReadSectorAndPosition(uint32 frameAddress, std::span<uint8, 2352> outSector,
                                              DiscPosition &outPos) {
+#if YMIR_PLATFORM_UWP
+    // On Xbox UWP, read raw 2352-byte sectors without P-W subchannel (matching Game Vault / XBSX2) and synthesize
+    // Q-subchannel DiscPosition from the TOC to avoid slow or rejected subchannel IOCTLs.
+    const auto cdb = scsi::op::MakeReadCD(frameAddress - 150u, 1, 0xF8, 0);
+    uint32 readSize = 0;
+    if (!host::SendSCSIInCommand(m_devHandle, cdb, outSector, readSize) || readSize < outSector.size()) {
+        return false;
+    }
+    outPos = MakeDiscPositionFromTOC(frameAddress);
+    return true;
+#else
     std::array<uint8, 2352 + 96> data{};
     const auto cdb = scsi::op::MakeReadCD(frameAddress - 150u, 1, 0xF8, 1);
     uint32 readSize;
@@ -602,18 +835,51 @@ bool HostCDDevice::HostReadSectorAndPosition(uint32 frameAddress, std::span<uint
     outPos.aframe = subQ[9];
 
     return true;
+#endif
 }
 
 bool HostCDDevice::HostReadSectorUserData(uint32 frameAddress, std::span<uint8, 2048> outSector) const {
+#if YMIR_PLATFORM_UWP
+    if (auto it = m_threadState.fsUserDataCache.find(frameAddress); it != m_threadState.fsUserDataCache.end()) {
+        std::copy_n(it->second.begin(), outSector.size(), outSector.begin());
+        return true;
+    }
+#endif
     const auto cdb = scsi::op::MakeRead10(frameAddress - 150u, 1);
     uint32 readSize;
-    if (!host::SendSCSIInCommand(m_devHandle, cdb, outSector, readSize)) {
-        return false;
+    if (host::SendSCSIInCommand(m_devHandle, cdb, outSector, readSize) && readSize == outSector.size()) {
+#if YMIR_PLATFORM_UWP
+        auto &cached = m_threadState.fsUserDataCache[frameAddress];
+        std::copy_n(outSector.begin(), outSector.size(), cached.begin());
+#endif
+        return true;
     }
-    return readSize == outSector.size();
+#if YMIR_PLATFORM_UWP
+    // Mode 2 sectors can be rejected by READ(10) on Xbox; fall back to raw READ CD and slice the 2048-byte payload.
+    std::array<uint8, 2352> raw{};
+    const auto rawCdb = scsi::op::MakeReadCD(frameAddress - 150u, 1, 0xF8, 0);
+    if (host::SendSCSIInCommand(m_devHandle, rawCdb, raw, readSize) && readSize == raw.size()) {
+        const size_t dataOffset = (raw[15] == 2) ? 24u : 16u;
+        std::copy_n(raw.begin() + dataOffset, outSector.size(), outSector.begin());
+        auto &cached = m_threadState.fsUserDataCache[frameAddress];
+        std::copy_n(outSector.begin(), outSector.size(), cached.begin());
+        return true;
+    }
+#endif
+    return false;
 }
 
 bool HostCDDevice::HostReadSectorForCache(uint32 frameAddress, SectorEntry &outEntry) const {
+#if YMIR_PLATFORM_UWP
+    const auto cdb = scsi::op::MakeReadCD(frameAddress - 150u, 1, 0xF8, 0);
+    uint32 readSize = 0;
+    if (!host::SendSCSIInCommand(m_devHandle, cdb, outEntry.sector, readSize) || readSize < outEntry.sector.size()) {
+        return false;
+    }
+    outEntry.subchannel.fill(0);
+    outEntry.pos = MakeDiscPositionFromTOC(frameAddress);
+    return true;
+#else
     std::array<uint8, 2352 + 96> data{};
     const auto cdb = scsi::op::MakeReadCD(frameAddress - 150u, 1, 0xF8, 1);
     uint32 readSize;
@@ -646,14 +912,70 @@ bool HostCDDevice::HostReadSectorForCache(uint32 frameAddress, SectorEntry &outE
     outEntry.pos.aframe = subQ[9];
 
     return true;
+#endif
 }
 
 bool HostCDDevice::HostPrefetchSectors(uint32 frameAddress, uint32 sectorCount, uint32 &outReadSectors) {
+    outReadSectors = 0;
     if (sectorCount == 0u) {
         // Bail out immediately if no sectors were requested
         return false;
     }
 
+#if YMIR_PLATFORM_UWP
+    static constexpr size_t kSectorSize = 2352;
+    static constexpr uint32 kMaxSectorsPerCmd = 24; // 24 * 2352 = 56,448 bytes (< 64 KB Xbox SCSI cap)
+    sectorCount = std::min(sectorCount, kMaxSectorsPerCmd);
+
+    auto &ts = m_threadState;
+
+    // Don't read past the end of the current track (guard against unsigned underflow).
+    const TrackInfo *trackInfo = ts.toc.GetTrackInfoForFAD(frameAddress);
+    const uint32 trackEndFrameAddress = trackInfo != nullptr ? trackInfo->endFrameAddress : ts.toc.GetEndFrameAddress();
+    if (trackEndFrameAddress < frameAddress) {
+        return false;
+    }
+    const uint32 maxInTrack = trackEndFrameAddress - frameAddress + 1u;
+    sectorCount = std::min(sectorCount, maxInTrack);
+    if (sectorCount == 0u) {
+        return false;
+    }
+
+    // Issue raw 2352-byte READ CD command without P-W subchannel.
+    std::vector<uint8> data(kSectorSize * sectorCount);
+    uint32 readSize = 0;
+    auto cdb = scsi::op::MakeReadCD(frameAddress - 150u, sectorCount, 0xF8, 0);
+    if (!host::SendSCSIInCommand(m_devHandle, cdb, data, readSize) || readSize < kSectorSize ||
+        (readSize % kSectorSize) != 0) {
+        // Multi-sector read failed (e.g. crossing a mode boundary or pregap): fall back to a single sector.
+        if (sectorCount > 1u) {
+            sectorCount = 1u;
+            data.resize(kSectorSize);
+            cdb = scsi::op::MakeReadCD(frameAddress - 150u, 1u, 0xF8, 0);
+            if (!host::SendSCSIInCommand(m_devHandle, cdb, data, readSize) || readSize != kSectorSize) {
+                return false;
+            }
+        } else {
+            return false;
+        }
+    }
+
+    const uint32 readCount = readSize / kSectorSize;
+    for (uint32 sectorIndex = 0u; sectorIndex < readCount; ++sectorIndex) {
+        const uint32 fad = frameAddress + sectorIndex;
+        // Populate the SectorEntry completely before publishing it into m_sectorPrefetchCache so the emulator thread
+        // can never observe a zeroed or half-copied sector.
+        auto entry = std::make_shared<SectorEntry>(fad);
+        const size_t offset = static_cast<size_t>(sectorIndex) * kSectorSize;
+        std::copy_n(data.cbegin() + offset, 2352, entry->sector.begin());
+        entry->subchannel.fill(0);
+        entry->pos = MakeDiscPositionFromTOC(fad);
+        m_sectorPrefetchCache.Put(fad, std::move(entry));
+    }
+
+    outReadSectors = readCount;
+    return readCount > 0u;
+#else
     static constexpr size_t kSectorSize = 2352 + 96;
 
     auto &ts = m_threadState;
@@ -717,7 +1039,92 @@ bool HostCDDevice::HostPrefetchSectors(uint32 frameAddress, uint32 sectorCount, 
 
     outReadSectors = sectorIndex;
     return true;
+#endif
 }
+
+#if YMIR_PLATFORM_UWP
+DiscPosition HostCDDevice::MakeDiscPositionFromTOC(uint32 frameAddress) const {
+    DiscPosition pos{};
+    const TrackInfo *track = m_threadState.toc.GetTrackInfoForFAD(frameAddress);
+    const uint8 trackNum = track != nullptr ? track->number : 1u;
+    const uint8 controlADR = track != nullptr ? track->controlADR : 0x41u;
+    const uint32 trackStart = track != nullptr ? track->startFrameAddress : 150u;
+    const uint32 relFAD = frameAddress >= trackStart ? (frameAddress - trackStart) : (trackStart - frameAddress);
+
+    const uint32 relM = relFAD / (75u * 60u);
+    const uint32 relS = (relFAD / 75u) % 60u;
+    const uint32 relF = relFAD % 75u;
+
+    const uint32 absM = frameAddress / (75u * 60u);
+    const uint32 absS = (frameAddress / 75u) % 60u;
+    const uint32 absF = frameAddress % 75u;
+
+    pos.controlADR = controlADR;
+    pos.track = util::to_bcd(trackNum);
+    pos.index = 0x01;
+    pos.min = util::to_bcd(relM);
+    pos.sec = util::to_bcd(relS);
+    pos.frame = util::to_bcd(relF);
+    pos.zero = 0x00;
+    pos.amin = util::to_bcd(absM);
+    pos.asec = util::to_bcd(absS);
+    pos.aframe = util::to_bcd(absF);
+    return pos;
+}
+
+auto HostCDDevice::HostReadMissBatch(uint32 frameAddress, uint32 maxSectors, uint32 &outBatchCount)
+    -> std::shared_ptr<SectorEntry> {
+    outBatchCount = 0;
+    static constexpr size_t kSectorSize = 2352;
+    uint32 sectorCount = std::clamp(maxSectors, 1u, 24u);
+
+    const TrackInfo *trackInfo = m_threadState.toc.GetTrackInfoForFAD(frameAddress);
+    const uint32 trackEndFrameAddress =
+        trackInfo != nullptr ? trackInfo->endFrameAddress : m_threadState.toc.GetEndFrameAddress();
+    if (trackEndFrameAddress >= frameAddress) {
+        sectorCount = std::min(sectorCount, trackEndFrameAddress - frameAddress + 1u);
+    } else {
+        sectorCount = 1u;
+    }
+
+    std::vector<uint8> data(kSectorSize * sectorCount);
+    uint32 readSize = 0;
+    auto cdb = scsi::op::MakeReadCD(frameAddress - 150u, sectorCount, 0xF8, 0);
+    if (!host::SendSCSIInCommand(m_devHandle, cdb, data, readSize) || readSize < kSectorSize ||
+        (readSize % kSectorSize) != 0) {
+        if (sectorCount > 1u) {
+            sectorCount = 1u;
+            data.resize(kSectorSize);
+            cdb = scsi::op::MakeReadCD(frameAddress - 150u, 1u, 0xF8, 0);
+            if (!host::SendSCSIInCommand(m_devHandle, cdb, data, readSize) || readSize != kSectorSize) {
+                return nullptr;
+            }
+        } else {
+            return nullptr;
+        }
+    }
+
+    const uint32 readCount = readSize / kSectorSize;
+    m_sectorPrefetchCache.Flush();
+
+    auto firstEntry = std::make_shared<SectorEntry>(frameAddress);
+    std::copy_n(data.cbegin(), 2352, firstEntry->sector.begin());
+    firstEntry->subchannel.fill(0);
+    firstEntry->pos = MakeDiscPositionFromTOC(frameAddress);
+
+    for (uint32 i = 1u; i < readCount; ++i) {
+        const uint32 fad = frameAddress + i;
+        auto prefEntry = std::make_shared<SectorEntry>(fad);
+        std::copy_n(data.cbegin() + static_cast<size_t>(i) * kSectorSize, 2352, prefEntry->sector.begin());
+        prefEntry->subchannel.fill(0);
+        prefEntry->pos = MakeDiscPositionFromTOC(fad);
+        m_sectorPrefetchCache.Put(fad, std::move(prefEntry));
+    }
+
+    outBatchCount = readCount;
+    return firstEntry;
+}
+#endif
 
 // ---------------------------------------------------------------------------------------------------------------------
 
@@ -831,6 +1238,13 @@ auto HostCDDevice::SectorPrefetchCache::Emplace(uint32 frameAddress) -> std::sha
     m_entries[frameAddress] = entry;
     return entry;
 }
+
+#if YMIR_PLATFORM_UWP
+void HostCDDevice::SectorPrefetchCache::Put(uint32 frameAddress, std::shared_ptr<SectorEntry> entry) {
+    std::unique_lock lock{m_mtx};
+    m_entries[frameAddress] = std::move(entry);
+}
+#endif
 
 bool HostCDDevice::SectorPrefetchCache::Evict(uint32 frameAddress) {
     std::unique_lock lock{m_mtx};

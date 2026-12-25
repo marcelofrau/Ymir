@@ -139,6 +139,42 @@ public:
 
     void UpdateClockRatios(const sys::ClockRatios &clockRatios);
 
+#if YMIR_PLATFORM_UWP
+    struct CDDADiagnostics {
+        uint64 sectorsReceived = 0;
+        uint64 nonZeroSectors = 0;
+        uint32 peakInput16 = 0;
+        uint64 samplesConsumed = 0;
+        uint64 underruns = 0;
+        uint32 peakExts16 = 0;
+        uint8 slot16Level = 0;
+        uint8 slot16Pan = 0;
+        uint8 slot17Level = 0;
+        uint8 slot17Pan = 0;
+        uint8 masterVolume = 0;
+        bool cddaReady = false;
+        bool threadedSCSP = false;
+    };
+
+    [[nodiscard]] CDDADiagnostics GetCDDADiagnostics() const noexcept {
+        return CDDADiagnostics{
+            .sectorsReceived = m_uwpCddaSectorsReceived.load(std::memory_order_relaxed),
+            .nonZeroSectors = m_uwpCddaNonZeroSectors.load(std::memory_order_relaxed),
+            .peakInput16 = m_uwpCddaPeakInput16.load(std::memory_order_relaxed),
+            .samplesConsumed = m_uwpCddaSamplesConsumed.load(std::memory_order_relaxed),
+            .underruns = m_uwpCddaUnderruns.load(std::memory_order_relaxed),
+            .peakExts16 = m_uwpCddaPeakExts16.load(std::memory_order_relaxed),
+            .slot16Level = static_cast<uint8>(m_slots[16].effectSendLevel),
+            .slot16Pan = static_cast<uint8>(m_slots[16].effectPan),
+            .slot17Level = static_cast<uint8>(m_slots[17].effectSendLevel),
+            .slot17Pan = static_cast<uint8>(m_slots[17].effectPan),
+            .masterVolume = static_cast<uint8>(m_masterVolume),
+            .cddaReady = m_cddaReady,
+            .threadedSCSP = m_threadedSCSP,
+        };
+    }
+#endif
+
     /// @brief Configures the MC68EC000 CPU clock speed shift.
     /// 0 means normal speed, 1 is double, 2 is quadruple, etc.
     /// @param clockShift the shift to apply to the clock speed of the MC68EC000, between 0 to 4.
@@ -209,6 +245,15 @@ private:
     // set to true when there's enough audio data to be read by the SCSP
     // set to false when the CDDA buffer is empty
     bool m_cddaReady;
+
+#if YMIR_PLATFORM_UWP
+    std::atomic<uint64> m_uwpCddaSectorsReceived{0};
+    std::atomic<uint64> m_uwpCddaNonZeroSectors{0};
+    std::atomic<uint32> m_uwpCddaPeakInput16{0};
+    std::atomic<uint64> m_uwpCddaSamplesConsumed{0};
+    std::atomic<uint64> m_uwpCddaUnderruns{0};
+    std::atomic<uint32> m_uwpCddaPeakExts16{0};
+#endif
 
     m68k::MC68EC000 m_m68k;
     uint64 m_m68kSpilloverCycles;

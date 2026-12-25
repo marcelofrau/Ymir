@@ -98,4 +98,97 @@ bool SendSCSIInCommand(DeviceHandle handle, std::span<const uint8> cdb, std::spa
 /// @return the current drive state
 DriveState PollDriveState(DeviceHandle handle);
 
+#if YMIR_PLATFORM_UWP
+/// @brief Live diagnostic and performance telemetry for the UWP/Xbox optical drive path.
+struct HostCDTelemetry {
+    struct OpSample {
+        uint64 timestampMs = 0;
+        uint8 opcode = 0;
+        uint32 fad = 0;
+        uint32 sectorCount = 0;
+        uint32 bytes = 0;
+        uint32 durationUs = 0;
+        bool ok = false;
+    };
+
+    bool driveOpen = false;
+    std::string openDeviceId;
+    DriveState driveState = DriveState::Unknown;
+    std::string readMode;
+
+    // SCSI / WinRT IOCTL counters
+    uint64 totalScsiCommands = 0;
+    uint64 readCdCommands = 0;
+    uint64 read10Commands = 0;
+    uint64 pollStateCommands = 0;
+    uint64 failedScsiCommands = 0;
+    uint64 totalBytesRead = 0;
+    uint64 totalScsiTimeUs = 0;
+    uint64 readCdTimeUs = 0;
+    uint64 pollStateTimeUs = 0;
+    uint64 maxScsiTimeUs = 0;
+    uint64 lastScsiTimeUs = 0;
+    uint64 directCalls = 0;
+    uint64 workerHopCalls = 0;
+    uint32 lastScsiStatus = 0;
+    uint32 lastSenseKey = 0;
+    uint32 lastSenseAsc = 0;
+    uint32 lastSenseAscq = 0;
+    uint32 lastHresult = 0;
+
+    // HostCDDevice cache & prefetcher counters
+    uint64 lruHits = 0;
+    uint64 prefetchHits = 0;
+    uint64 cacheMisses = 0;
+    uint64 syncMissWaitTimeUs = 0;
+    uint64 maxSyncMissWaitTimeUs = 0;
+    uint64 prefetchBatches = 0;
+    uint64 prefetchSectorsRead = 0;
+    uint64 prefetchFailures = 0;
+    uint64 missBatchSectorsRead = 0;
+    uint64 lruSize = 0;
+    uint64 lruCapacity = 0;
+    uint64 prefetchSize = 0;
+    uint64 prefetchCapacity = 0;
+    uint32 lastRequestedFAD = 0;
+    uint32 nextPrefetchFAD = 0;
+    bool prefetcherActive = false;
+
+    std::vector<OpSample> recentOps;
+};
+
+/// @brief Returns a snapshot of live optical drive and sector cache telemetry.
+HostCDTelemetry GetHostCDTelemetry();
+
+/// @brief Resets cumulative counters in optical drive telemetry (preserves current open/cache sizes).
+void ResetHostCDTelemetry();
+
+/// @brief Lightweight telemetry hooks called by `HostCDDevice` on UWP.
+void RecordHostCDLruHit(uint32 fad, uint64 lruSize, uint64 lruCap);
+void RecordHostCDPrefetchHit(uint32 fad, uint64 lruSize, uint64 lruCap, uint64 prefetchSize, uint64 prefetchCap);
+void RecordHostCDCacheMiss(uint32 fad, uint64 waitUs, uint32 batchSectors, uint64 lruSize, uint64 lruCap,
+                           uint64 prefetchSize, uint64 prefetchCap);
+void RecordHostCDPrefetchBatch(uint32 nextFad, uint32 sectorsRead, bool ok, uint64 prefetchSize, uint64 prefetchCap,
+                               bool active);
+void RecordHostCDDriveState(DriveState state);
+void SetHostCDReadMode(std::string_view mode);
+
+/// @brief Result of one step in the live optical drive diagnostic probe (`POST /api/cd/probe`).
+struct HostCDProbeStep {
+    std::string name;
+    bool ok = false;
+    uint32 bytes = 0;
+    uint32 durationUs = 0;
+    uint32 scsiStatus = 0;
+    uint32 senseKey = 0;
+    uint32 senseAsc = 0;
+    uint32 senseAscq = 0;
+    uint32 hresult = 0;
+    std::string detail;
+};
+
+/// @brief Runs a live non-destructive SCSI probe against the Xbox optical drive and reports every step's timing/result.
+std::vector<HostCDProbeStep> RunHostCDDiagnosticProbe();
+#endif
+
 } // namespace ymir::media::host

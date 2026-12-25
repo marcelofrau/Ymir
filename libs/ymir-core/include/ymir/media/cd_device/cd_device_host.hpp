@@ -131,7 +131,11 @@ private:
 
     private:
         /// @brief Maximum number of entries allowed in the cache.
+#if YMIR_PLATFORM_UWP
+        size_t m_capacity = 8192; // holds ~19 MB of sector data to minimize physical disc re-seeks on Xbox
+#else
         size_t m_capacity = 2048; // holds about 4.6 MB of sector data by default
+#endif
 
         /// @brief Holds the entries and the LRU order (newest in front).
         std::list<std::shared_ptr<SectorEntry>> m_entryList;
@@ -159,6 +163,12 @@ private:
         /// @param[in] frameAddress the frame address of the entry
         /// @return a shared pointer to the entry. Replaces existing entries with a blank value.
         std::shared_ptr<SectorEntry> Emplace(uint32 frameAddress);
+
+#if YMIR_PLATFORM_UWP
+        /// @brief Publishes a fully populated sector entry into the cache under the mutex, avoiding races where the
+        /// emulator thread could read a newly emplaced zeroed sector before its bytes are copied.
+        void Put(uint32 frameAddress, std::shared_ptr<SectorEntry> entry);
+#endif
 
         /// @brief Evicts (removes) an entry from the cache.
         /// @param[in] frameAddress the frame address of the entry
@@ -211,7 +221,16 @@ private:
 
         // Caches {track, index} -> frame address
         std::unordered_map<TrackIndex, uint32, TrackIndexHash> indexFADs;
+
+#if YMIR_PLATFORM_UWP
+        // Caches 2048-byte user-data sectors during ISO9660 filesystem parsing to avoid redundant disc reads.
+        mutable std::unordered_map<uint32, std::array<uint8, 2048>> fsUserDataCache;
+#endif
     } m_threadState;
+
+#if YMIR_PLATFORM_UWP
+    std::atomic_bool m_wakeupPending{false};
+#endif
 
     std::thread m_workerThread;
 
@@ -366,6 +385,15 @@ private:
     /// @param[out] outReadSectors receives the number of sectors read
     /// @return `true` if more sectors can be read, `false` if a terminal condition was reached
     bool HostPrefetchSectors(uint32 frameAddress, uint32 sectorCount, uint32 &outReadSectors);
+
+#if YMIR_PLATFORM_UWP
+    /// @brief Synthesizes Q-subchannel DiscPosition from the disc TOC, avoiding slow/unsupported raw subchannel reads.
+    DiscPosition MakeDiscPositionFromTOC(uint32 frameAddress) const;
+
+    /// @brief Reads a batch of raw 2352-byte sectors (capped under Xbox's 64 KB SCSI IOCTL limit) on a cache miss,
+    /// returning the requested sector and populating the remaining sectors straight into the prefetch cache.
+    std::shared_ptr<SectorEntry> HostReadMissBatch(uint32 frameAddress, uint32 maxSectors, uint32 &outBatchCount);
+#endif
 
     // -----------------------------------------------------------------------------------------------------------------
 

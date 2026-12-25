@@ -82,6 +82,14 @@ void SCSP::Reset(bool hard) {
     m_cddaReadPos = 0;
     m_cddaWritePos = 0;
     m_cddaReady = false;
+#if YMIR_PLATFORM_UWP
+    m_uwpCddaSectorsReceived.store(0, std::memory_order_relaxed);
+    m_uwpCddaNonZeroSectors.store(0, std::memory_order_relaxed);
+    m_uwpCddaPeakInput16.store(0, std::memory_order_relaxed);
+    m_uwpCddaSamplesConsumed.store(0, std::memory_order_relaxed);
+    m_uwpCddaUnderruns.store(0, std::memory_order_relaxed);
+    m_uwpCddaPeakExts16.store(0, std::memory_order_relaxed);
+#endif
 
     m_m68k.Reset(true);
     m_m68kSpilloverCycles = 0;
@@ -256,6 +264,25 @@ void SCSP::SetDebugTracing(bool enable) {
 }
 
 uint32 SCSP::ReceiveCDDA(std::span<uint8, 2352> data) {
+#if YMIR_PLATFORM_UWP
+    {
+        uint32 peak = 0;
+        for (size_t i = 0; i + 1 < data.size(); i += 2) {
+            const sint16 smp = static_cast<sint16>(util::ReadLE<uint16>(&data[i]));
+            const uint32 mag = static_cast<uint32>(smp < 0 ? -static_cast<sint32>(smp) : static_cast<sint32>(smp));
+            if (mag > peak) {
+                peak = mag;
+            }
+        }
+        m_uwpCddaSectorsReceived.fetch_add(1, std::memory_order_relaxed);
+        if (peak > 0) {
+            m_uwpCddaNonZeroSectors.fetch_add(1, std::memory_order_relaxed);
+            uint32 prev = m_uwpCddaPeakInput16.load(std::memory_order_relaxed);
+            while (peak > prev && !m_uwpCddaPeakInput16.compare_exchange_weak(prev, peak, std::memory_order_relaxed)) {
+            }
+        }
+    }
+#endif
     if (m_threadedSCSP) {
         SyncSCSPThread();
         m_cddaMutex.lock();
@@ -996,7 +1023,18 @@ FORCE_INLINE void SCSP::ProcessSlots(uint32 i) {
         AddOutput(m_dsp.effectOut[op7SlotIndex], op7Slot.effectSendLevel, op7Slot.effectPan);
     } else if (op7SlotIndex < 18) {
         // Accumulate EXTS into final output
-        AddOutput(m_dsp.audioInOut[op7SlotIndex & 1], op7Slot.effectSendLevel, op7Slot.effectPan);
+        const sint16 extsSample = m_dsp.audioInOut[op7SlotIndex & 1];
+#if YMIR_PLATFORM_UWP
+        if (extsSample != 0) {
+            const uint32 mag =
+                static_cast<uint32>(extsSample < 0 ? -static_cast<sint32>(extsSample) : static_cast<sint32>(extsSample));
+            uint32 prev = m_uwpCddaPeakExts16.load(std::memory_order_relaxed);
+            if (mag > prev) {
+                m_uwpCddaPeakExts16.store(mag, std::memory_order_relaxed);
+            }
+        }
+#endif
+        AddOutput(extsSample, op7Slot.effectSendLevel, op7Slot.effectPan);
     } else if (op7SlotIndex == 31) {
         // Finish sample cycle
 
@@ -1049,11 +1087,19 @@ FORCE_INLINE void SCSP::ProcessSlots(uint32 i) {
                 m_dsp.audioInOut[0] = util::ReadLE<uint16>(&m_cddaBuffer[m_cddaReadPos + 0]);
                 m_dsp.audioInOut[1] = util::ReadLE<uint16>(&m_cddaBuffer[m_cddaReadPos + 2]);
                 m_cddaReadPos = (m_cddaReadPos + 2 * sizeof(uint16)) % m_cddaBuffer.size();
+#if YMIR_PLATFORM_UWP
+                m_uwpCddaSamplesConsumed.fetch_add(1, std::memory_order_relaxed);
+#endif
             } else {
                 // Buffer underrun
                 m_dsp.audioInOut[0] = 0;
                 m_dsp.audioInOut[1] = 0;
                 m_cddaReady = false;
+#if YMIR_PLATFORM_UWP
+                if (m_uwpCddaSectorsReceived.load(std::memory_order_relaxed) > 0) {
+                    m_uwpCddaUnderruns.fetch_add(1, std::memory_order_relaxed);
+                }
+#endif
             }
         }
     }
