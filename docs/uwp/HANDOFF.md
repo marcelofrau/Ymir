@@ -20,7 +20,7 @@
 > | **Versão / Build number** | Base upstream **0.4.4** (`d54caa05`) + build number rastreado em `apps/ymir-sdl3/uwp/build_number.txt` (atualmente **`1432`** → pacote **`0.4.4.1432`**). Script `scripts/uwp/bump-build.ps1` (ou `build.ps1 -BumpBuild`) incrementa o build; Shell exibe `v0.4.4 build 1432` |
 > | **Primeira release** | Publicada em 2026-10-24: [Ymir UWP 0.4.2.1](https://github.com/marcelofrau/Ymir/releases/tag/uwp-v0.4.2.1). CI run `40088545710` verde; inclui ZIP principal, símbolos e notas em inglês. O ZIP inclui `Microsoft.VCLibs.x64.14.00.appx` em `Dependencies/x64/`; SHA-256: `675334878027bde884927b723e9c7864e910e7633acd97ce41bc3cdcc3ff2b83` |
 > | **Próximo teste do usuário** | Reabrir a solution corrigida (`Ymir.slnx`) no Visual Studio 2026 em **`RelWithDebInfo | x64`**, conferir se `ymir-sdl3` é o Startup Project e o destino do F5 (Local Machine ou Remote Machine com IP do Xbox + Universal) e rodar F5 (build `0.4.4.1432`). Validar o splash transparente sem quadrado, o label `v0.4.4 build 1432`, o About e (quando pronto) leitura de CD do drive óptico |
-> | **HEAD** | `main` em `d54caa05` (merge do `upstream/main` v0.4.4) + alterações não commitadas no working tree (drive óptico UWP, fix do `open-vs.ps1`, splash transparente e lógica de build number `1432`) |
+> | **HEAD** | `main` / `origin/main` sincronizado com `upstream/main` (`e12c8689`, v0.4.4), incluindo drive óptico UWP, fix do `open-vs.ps1`, splash transparente, build number `1432`, novo social preview e galeria de screenshots no `README.md` |
 >
 > **Última atualização deste bloco:** 2026-12-24, agente Antigravity (fix do `Ymir.slnx` no `open-vs.ps1`, splash transparente e lógica de build number `1432`).
 >
