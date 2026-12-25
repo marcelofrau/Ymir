@@ -54,7 +54,7 @@
           Square310x310Logo="Assets\LargeTile.png"
           Square71x71Logo="Assets\SmallTile.png" />
 
-        <uap:SplashScreen Image="Assets\SplashScreen.png" />
+        <uap:SplashScreen Image="Assets\SplashScreen.png" BackgroundColor="#000000" />
       </uap:VisualElements>
 
     </Application>
@@ -67,6 +67,9 @@
     <rescap:Capability Name="runFullTrust" />
     <rescap:Capability Name="broadFileSystemAccess" />
     <rescap:Capability Name="expandedResources" />
+    <!-- Optical drive: the package declares the CD-ROM device interface class so Windows.Devices.Custom can open it -->
+    <DeviceCapability Name="optical" />
+    <DeviceCapability Name="53f56308-b6bf-11d0-94f2-00a0c91efb8b" />
   </Capabilities>
 
 </Package>
