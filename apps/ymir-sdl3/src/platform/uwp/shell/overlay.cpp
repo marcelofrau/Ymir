@@ -194,6 +194,8 @@ void Overlay::Draw(const DrawContext &ctx, bool dimBackground) {
                                         ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoDocking;
 
     m_drawing = true;
+    const std::size_t prevFocusedRow = m_stack[top].focusedRow;
+    const bool applyingFocus = m_stack[top].focusRequested;
     if (ImGui::Begin("##ymir_overlay", nullptr, kFlags)) {
         const DrawContext octx{
             ImGui::GetWindowDrawList(), ctx.layout, ctx.theme, ctx.graphics, ctx.shapes, ctx.time, ctx.deltaTime};
@@ -290,13 +292,16 @@ void Overlay::Draw(const DrawContext &ctx, bool dimBackground) {
                     const ImVec2 origin = ImGui::GetCursorScreenPos();
                     const float rowH = ctx.layout.Scale(kRowHeight);
                     const float gap = ctx.layout.Scale(kRowGap);
+                    const std::size_t targetRow = rows.empty() ? 0 : std::min(state.focusedRow, rows.size() - 1);
                     for (std::size_t i = 0; i < rows.size(); ++i) {
                         const Rect rect{{origin.x, origin.y + static_cast<float>(i) * (rowH + gap)},
                                         {rowsRect.size.x, rowH}};
                         ImGui::SetCursorScreenPos(ToImVec2(rect.pos));
-                        if (state.focusRequested && i == std::min(state.focusedRow, rows.size() - 1)) {
+                        if (state.focusRequested && i == targetRow) {
                             ImGui::SetKeyboardFocusHere();
-                            ImGui::SetScrollHereY(0.25f);
+                            const float scrollRatio = i == 0 ? 0.0f : (i + 1 == rows.size() ? 1.0f : 0.25f);
+                            ImGui::SetScrollHereY(scrollRatio);
+                            state.focusedRow = i;
                             state.focusRequested = false;
                         }
                         ImGui::PushID(static_cast<int>(i));
@@ -304,7 +309,9 @@ void Overlay::Draw(const DrawContext &ctx, bool dimBackground) {
                             ImGui::InvisibleButton("##row", ToImVec2(rect.size), ImGuiButtonFlags_EnableNav);
                         const bool focused = ImGui::IsItemFocused();
                         ImGui::PopID();
-                        if (focused) {
+                        // Do not let the previously focused row overwrite state.focusedRow on the frame a
+                        // programmatic focus move (such as wrap-around to the last row) is being applied.
+                        if (!applyingFocus && focused) {
                             if (state.focusedRow != i) {
                                 state.focusedRow = i;
                                 ImGui::SetScrollHereY();
@@ -349,7 +356,7 @@ void Overlay::Draw(const DrawContext &ctx, bool dimBackground) {
     ImGui::PopStyleColor();
 
     if (m_hasFocus && top < m_stack.size()) {
-        HandleInput(m_stack[top]);
+        HandleInput(m_stack[top], prevFocusedRow, applyingFocus);
     }
     m_drawing = false;
 
@@ -374,7 +381,7 @@ void Overlay::Draw(const DrawContext &ctx, bool dimBackground) {
     m_pendingPushes.clear();
 }
 
-void Overlay::HandleInput(State &state) {
+void Overlay::HandleInput(State &state, std::size_t prevFocusedRow, bool skipWrap) {
     // LB/RB switch pages
     if (state.screen.pages.size() > 1) {
         const int count = static_cast<int>(state.screen.pages.size());
@@ -389,6 +396,25 @@ void Overlay::HandleInput(State &state) {
             state.focusedRow = 0;
             state.focusRequested = true;
             state.rowFocus.clear();
+            return;
+        }
+    }
+
+    // Wrap around vertically between the first and last row (only when focus was already at the edge before this frame)
+    if (!skipWrap && !state.screen.pages.empty() && !state.screen.pages[state.page].customDraw) {
+        const std::size_t rowCount = state.screen.pages[state.page].rows.size();
+        if (rowCount > 1) {
+            const bool upPressed = ImGui::IsKeyPressed(ImGuiKey_GamepadDpadUp, true) ||
+                                   ImGui::IsKeyPressed(ImGuiKey_GamepadLStickUp, true);
+            const bool downPressed = ImGui::IsKeyPressed(ImGuiKey_GamepadDpadDown, true) ||
+                                     ImGui::IsKeyPressed(ImGuiKey_GamepadLStickDown, true);
+            if (upPressed && prevFocusedRow == 0 && state.focusedRow == 0) {
+                state.focusedRow = rowCount - 1;
+                state.focusRequested = true;
+            } else if (downPressed && prevFocusedRow == rowCount - 1 && state.focusedRow == rowCount - 1) {
+                state.focusedRow = 0;
+                state.focusRequested = true;
+            }
         }
     }
 

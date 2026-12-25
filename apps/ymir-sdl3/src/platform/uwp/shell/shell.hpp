@@ -40,6 +40,8 @@ Only compiled when YMIR_PLATFORM_UWP is set.
 
 #include <SDL3/SDL_gamepad.h>
 
+#include <ymir/media/cd_defs.hpp>
+
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -81,6 +83,11 @@ public:
         return m_config.mode == UIMode::Shell;
     }
 
+    /// @brief Returns the current persisted shell configuration (including Xbox display filter and CRT settings).
+    [[nodiscard]] const ShellConfig &GetConfig() const {
+        return m_config;
+    }
+
     /// @brief Determines whether the gamepad drives the shell rather than the emulated Saturn.
     [[nodiscard]] bool OwnsGamepad() const {
         return IsActive() && m_screen != Screen::InGame;
@@ -96,12 +103,47 @@ public:
     /// windows and modals opened from the shell stay on top of it.
     void Draw();
 
+    /// @brief Outcome of attempting to open and boot a physical CD from the host optical drive.
+    enum class HostDriveStatus {
+        Booted,     // disc present and Saturn reset to boot it
+        NoDisc,     // optical drive opened, but no disc is inserted
+        TrayOpen,   // optical drive tray is open
+        OpenFailed, // optical drive could not be opened or timed out
+    };
+
     /// @brief Notifies the shell that a disc was loaded, so it can switch to the game.
     /// Safe to call from the emulator thread.
     void OnDiscLoaded();
 
+    /// @brief Notifies the shell that loading a disc image failed, so it can clear the loading banner.
+    /// Safe to call from the emulator thread.
+    void OnDiscLoadFailed(std::string detail = {});
+
+    /// @brief Reports the outcome of an `OpenHostDevice` attempt from the emulator thread.
+    /// Safe to call from the emulator thread.
+    void OnHostDriveResult(HostDriveStatus status, std::string detail = {});
+
     /// @brief Boots the loaded IPL ROM with the disc tray empty for initial BIOS setup.
     void StartBiosSetup();
+
+    /// @brief Stores the REST diagnostic probe endpoint URL for display in the Shell About screen.
+    void SetRestProbeEndpoint(std::string endpoint);
+
+    /// @brief Returns the active screen name (`"home"`, `"in_game"`, `"paused"`, `"desktop"`). Thread-safe.
+    [[nodiscard]] std::string GetScreenName() const;
+
+    /// @brief Returns a thread-safe JSON snapshot of the library and cover/metadata fetcher for `/api/catalog`.
+    [[nodiscard]] nlohmann::json GetCatalogDiagnosticsJson() const;
+
+    /// @brief Requests a cover/metadata refresh (and optional library rescan) from the REST probe thread.
+    nlohmann::json RefreshCatalogFromProbe(bool forceCovers, bool rescanLibrary);
+
+    /// @brief Runs the live HTTPS + storage + matching probe on behalf of `POST /api/catalog/probe`.
+    nlohmann::json RunCatalogProbeJson();
+
+    /// @brief Queues a remote control action (`home`, `library`, `load_disc`, `desktop`, `pause`, `resume`, `reset`,
+    /// `hard_reset`, `boot_cd`, `launch`) to run safely on the UI thread next frame.
+    nlohmann::json EnqueueRemoteControl(const std::string &action, int index = 0);
 
 private:
     enum class Screen {
@@ -132,6 +174,11 @@ private:
     void LaunchGame(const std::filesystem::path &path);
     void OpenFilePicker(FilePickerMode mode, std::filesystem::path initialDir = {});
     void OpenLoadDisc();
+    void OpenDiscImagePicker();
+    void StartOpticalDriveScan();
+    void ProcessOpticalDriveScan();
+    void ProcessOpticalDriveResult();
+    void BootPhysicalDisc(const std::string &drivePath, const std::string &displayName);
     void OpenBiosPicker();
     void ProcessPickedBios();
     void RescanBios();
@@ -145,18 +192,22 @@ private:
 
     // Overlays (settings_pages.cpp)
     [[nodiscard]] OverlayScreen BuildSettingsScreen();
+    [[nodiscard]] OverlayScreen BuildCrtFilterScreen();
     [[nodiscard]] OverlayScreen BuildResetConfirmScreen();
     [[nodiscard]] OverlayScreen BuildPauseScreen();
+    [[nodiscard]] OverlayScreen BuildLoadDiscScreen();
     [[nodiscard]] OverlayScreen BuildFilePickerScreen();
 
     // Per-frame
     [[nodiscard]] HomeModel BuildHomeModel(bool inputEnabled);
     void RefreshLibrary();
     void DrawHome();
+    void DrawLoadingBanner(const DrawContext &ctx);
     void DrawPaused();
     void DrawInGameHint();
     void DrawCubes(const DrawContext &ctx);
     void UpdateMarquee(const DrawContext &ctx, const HomeModel &model);
+    void ProcessDiscLoadFailure();
     [[nodiscard]] DrawContext MakeContext(ImDrawList *drawList);
 
     app::SharedContext &m_context;
@@ -199,6 +250,11 @@ private:
     std::size_t m_pauseSlot = 0; // save state slot selected in the pause menu
 
     std::atomic_bool m_discLoaded{false};
+    bool m_launchingDisc = false;
+    std::string m_launchingTitle;
+    double m_launchingStartTime = 0.0;
+    std::mutex m_discLoadErrorMutex;
+    std::optional<std::string> m_pendingDiscLoadError;
 
     std::optional<std::uint64_t> m_viewDownTimestamp; // desktop mode: when View was pressed
 
@@ -218,6 +274,42 @@ private:
     std::vector<fs::DirectoryEntry> m_pickerEntries;
     bool m_pickerLoading = false;
     bool m_pickerReadFailed = false;
+
+    // Optical CD drive scan and boot state (used by BuildLoadDiscScreen)
+    struct OpticalDriveEntry {
+        std::string path;
+        std::string displayName;
+        ymir::media::DriveState state = ymir::media::DriveState::Unknown;
+    };
+    struct OpticalScanState {
+        std::mutex mutex;
+        std::vector<OpticalDriveEntry> drives;
+        bool complete = false;
+    };
+    std::shared_ptr<OpticalScanState> m_opticalScan;
+    std::vector<OpticalDriveEntry> m_opticalDrives;
+    bool m_opticalScanning = false;
+    bool m_opticalBooting = false;
+    std::string m_opticalStatusMessage;
+    bool m_opticalStatusIsError = false;
+
+    struct PendingHostDriveResult {
+        HostDriveStatus status = HostDriveStatus::OpenFailed;
+        std::string detail;
+    };
+    std::mutex m_opticalResultMutex;
+    std::optional<PendingHostDriveResult> m_pendingHostDriveResult;
+
+    std::string m_restProbeEndpoint;
+    std::atomic_bool m_pendingProbeRescan{false};
+
+    struct RemoteCommand {
+        std::string action;
+        int index = 0;
+    };
+    std::mutex m_remoteCmdMutex;
+    std::vector<RemoteCommand> m_remoteCommands;
+    void ProcessRemoteCommands();
 };
 
 } // namespace platform::uwp::shell

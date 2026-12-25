@@ -41,7 +41,7 @@ namespace {
                                "disc",
                                "\xEF\x94\x9F", // fa-compact-disc (U+F51F)
                                "Load Disc",
-                               "Boot directly from a disc image file (.cue, .chd, .iso, .ccd, .mds).",
+                               "Boot a disc image (.cue, .chd, .iso, .ccd, .mds) or a physical CD from the optical drive.",
                                IM_COL32(60, 150, 255, 255),
                                HomeAction::LoadDisc};
     constexpr Option kBootBios{"##bios_boot",
@@ -166,18 +166,27 @@ namespace {
             std::string_view code;
             std::string_view name;
         };
-        static constexpr std::array<Licensee, 24> kLicensees{{
-            {"T-12", "Capcom"},          {"T-95", "Konami"},
-            {"T-143", "Hudson Soft"},    {"T-144", "Atlus"},
-            {"T-45", "Game Arts"},       {"T-127", "Working Designs"},
-            {"T-36", "Electronic Arts"}, {"T-50", "EA Sports"},
-            {"T-70", "Virgin"},          {"T-76", "Koei"},
-            {"T-81", "Acclaim"},         {"T-11", "Taito"},
+        static constexpr std::array<Licensee, 42> kLicensees{{
+            {"T-10", "Takara"},          {"T-11", "Taito"},
+            {"T-12", "Capcom"},          {"T-13", "Namco"},
             {"T-15", "Sunsoft"},         {"T-18", "Tecmo"},
-            {"T-24", "Data East"},       {"T-31", "SNK"},
-            {"T-66", "Compile"},         {"T-91", "Victor"},
-            {"T-133", "Bandai"},         {"T-197", "Marvelous"},
-            {"T-254", "Psychgnosis"},    {"T-261", "Eidos"},
+            {"T-22", "Banpresto"},       {"T-24", "Data East"},
+            {"T-31", "SNK"},             {"T-36", "Electronic Arts"},
+            {"T-43", "Jaleco"},          {"T-45", "Game Arts"},
+            {"T-50", "EA Sports"},       {"T-60", "Softbank"},
+            {"T-66", "Compile"},         {"T-68", "LucasArts"},
+            {"T-70", "Virgin"},          {"T-76", "Koei"},
+            {"T-79", "Fox Interactive"}, {"T-81", "Acclaim"},
+            {"T-91", "Victor"},          {"T-95", "Konami"},
+            {"T-103", "ASCII"},          {"T-106", "Micro Cabin"},
+            {"T-125", "Acclaim"},        {"T-127", "Working Designs"},
+            {"T-133", "Bandai"},         {"T-140", "Media Rings"},
+            {"T-143", "Hudson Soft"},    {"T-144", "Atlus"},
+            {"T-150", "Human"},          {"T-159", "Enix"},
+            {"T-164", "Interplay"},      {"T-166", "Activision"},
+            {"T-197", "Marvelous"},      {"T-206", "Midway"},
+            {"T-234", "Ubisoft"},        {"T-254", "Psygnosis"},
+            {"T-261", "Eidos"},          {"T-264", "Crystal Dynamics"},
             {"T-279", "ESP / Treasure"}, {"T-325", "Quintet"},
         }};
         for (const auto &lic : kLicensees) {
@@ -237,8 +246,9 @@ HomeResult HomeScreen::Draw(const DrawContext &ctx, const HomeModel &model) {
         m_lastShowWizard = wizardActive;
         m_lastBiosMissing = model.biosMissing;
         m_view = View::Spheres;
+        m_focusKind = FocusKind::Sphere;
         m_focusIndex = 0;
-        m_focusRequested = true;
+        RequestFocusAt(0);
     }
 
     if (wizardActive) {
@@ -251,7 +261,9 @@ HomeResult HomeScreen::Draw(const DrawContext &ctx, const HomeModel &model) {
         if (model.inputEnabled) {
             if (ImGui::IsKeyPressed(ImGuiKey_GamepadL1, false) || ImGui::IsKeyPressed(ImGuiKey_GamepadR1, false)) {
                 m_tab = m_tab == Tab::All ? Tab::Recent : Tab::All;
-                m_focusRequested = true;
+                m_focusKind = FocusKind::Game;
+                m_focusIndex = 0;
+                RequestFocusAt(0);
             }
             if (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceLeft, false)) {
                 result.action = HomeAction::AddFolder;
@@ -261,7 +273,7 @@ HomeResult HomeScreen::Draw(const DrawContext &ctx, const HomeModel &model) {
                 m_view = View::Spheres;
                 m_focusKind = FocusKind::Sphere;
                 m_focusIndex = 0;
-                m_focusRequested = true;
+                RequestFocusAt(0);
                 result.action = HomeAction::BrowseGames;
                 return result;
             }
@@ -274,7 +286,9 @@ HomeResult HomeScreen::Draw(const DrawContext &ctx, const HomeModel &model) {
         DrawSphereHeader(ctx, model);
         if (result.action == HomeAction::BrowseGames) {
             m_view = View::Library;
-            m_focusRequested = true;
+            m_focusKind = FocusKind::Game;
+            m_focusIndex = 0;
+            RequestFocusAt(0);
         }
     }
 
@@ -439,37 +453,93 @@ void HomeScreen::DrawGrid(const DrawContext &ctx, const HomeModel &model, HomeRe
         const bool showAddFolder = m_tab == Tab::All && !model.scanning;
         const std::size_t count = games.size() + (showAddFolder ? 1 : 0);
         m_tiles.resize(games.size());
+        const bool applyingFocus = m_focusRequested;
+        const std::size_t prevFocusIdx = (m_focusKind == FocusKind::AddFolder) ? games.size() : m_focusIndex;
+        const std::size_t targetFocusIdx = count > 0 ? std::min(m_requestedFocusIndex, count - 1) : 0;
 
         for (std::size_t i = 0; i < count; ++i) {
             const auto column = static_cast<float>(i % columns);
             const auto row = static_cast<float>(i / columns);
             const Rect tile{{origin.x + column * (tileW + gap), origin.y + row * (tileH + gap)}, {tileW, tileH}};
 
-            if (i == 0 && m_focusRequested) {
+            if (m_focusRequested && i == targetFocusIdx) {
                 ImGui::SetKeyboardFocusHere();
+                const std::size_t cols = static_cast<std::size_t>(columns);
+                const float scrollRatio = i < cols ? 0.0f : (i + cols >= count ? 1.0f : 0.5f);
+                ImGui::SetScrollHereY(scrollRatio);
+                if (i < games.size()) {
+                    m_focusKind = FocusKind::Game;
+                    m_focusIndex = i;
+                } else {
+                    m_focusKind = FocusKind::AddFolder;
+                }
                 m_focusRequested = false;
             }
 
             if (i < games.size()) {
                 const GameEntry &game = games[i];
                 const ThemeAsset *cover = model.covers != nullptr ? model.covers->Find(ctx.graphics, game) : nullptr;
+                const std::string displayTitle =
+                    model.covers != nullptr ? model.covers->FindDisplayTitle(game) : std::string{};
+                const std::string &shownTitle = !displayTitle.empty() ? displayTitle : game.title;
                 ImGui::PushID(static_cast<int>(i));
-                if (HologramTile(gridCtx, "##game", tile, game.title, game.productCode, cover, static_cast<int>(i),
-                                 m_tiles[i])) {
+                const bool pressed = HologramTile(gridCtx, "##game", tile, shownTitle, game.productCode, cover,
+                                                  static_cast<int>(i), m_tiles[i]);
+                if (pressed && model.inputEnabled) {
                     result.action = HomeAction::LaunchGame;
                     result.game = game.path;
                 }
-                if (ImGui::IsItemFocused()) {
+                if (!applyingFocus && ImGui::IsItemFocused()) {
+                    if (m_focusKind != FocusKind::Game || m_focusIndex != i) {
+                        ImGui::SetScrollHereY();
+                    }
                     m_focusKind = FocusKind::Game;
                     m_focusIndex = i;
                 }
                 ImGui::PopID();
             } else {
-                if (HologramActionTile(gridCtx, "##addfolder", tile, "+", "ADD FOLDER", m_addFolderTile)) {
+                const bool pressed =
+                    HologramActionTile(gridCtx, "##addfolder", tile, "+", "ADD FOLDER", m_addFolderTile);
+                if (pressed && model.inputEnabled) {
                     result.action = HomeAction::AddFolder;
                 }
-                if (ImGui::IsItemFocused()) {
+                if (!applyingFocus && ImGui::IsItemFocused()) {
+                    if (m_focusKind != FocusKind::AddFolder) {
+                        ImGui::SetScrollHereY();
+                    }
                     m_focusKind = FocusKind::AddFolder;
+                }
+            }
+        }
+
+        // Wrap around horizontally within a row and vertically between first and last rows
+        if (model.inputEnabled && count > 1 && !applyingFocus && !m_focusRequested) {
+            const std::size_t curIdx = (m_focusKind == FocusKind::AddFolder) ? games.size() : m_focusIndex;
+            if (prevFocusIdx == curIdx && curIdx < count) {
+                const std::size_t cols = static_cast<std::size_t>(columns);
+                const std::size_t col = curIdx % cols;
+                const std::size_t row = curIdx / cols;
+                const std::size_t rowStart = row * cols;
+                const std::size_t rowEnd = std::min(rowStart + cols, count) - 1;
+
+                const bool left = ImGui::IsKeyPressed(ImGuiKey_GamepadDpadLeft, true) ||
+                                  ImGui::IsKeyPressed(ImGuiKey_GamepadLStickLeft, true);
+                const bool right = ImGui::IsKeyPressed(ImGuiKey_GamepadDpadRight, true) ||
+                                   ImGui::IsKeyPressed(ImGuiKey_GamepadLStickRight, true);
+                const bool up = ImGui::IsKeyPressed(ImGuiKey_GamepadDpadUp, true) ||
+                                ImGui::IsKeyPressed(ImGuiKey_GamepadLStickUp, true);
+                const bool down = ImGui::IsKeyPressed(ImGuiKey_GamepadDpadDown, true) ||
+                                  ImGui::IsKeyPressed(ImGuiKey_GamepadLStickDown, true);
+
+                if (left && col == 0 && rowEnd > rowStart) {
+                    RequestFocusAt(rowEnd);
+                } else if (right && curIdx == rowEnd && rowEnd > rowStart) {
+                    RequestFocusAt(rowStart);
+                } else if (up && row == 0 && count > cols) {
+                    const std::size_t lastRowStart = ((count - 1) / cols) * cols;
+                    RequestFocusAt(std::min(lastRowStart + col, count - 1));
+                } else if (down && curIdx + cols >= count && count > cols) {
+                    RequestFocusAt(std::min(col, count - 1));
                 }
             }
         }
@@ -525,6 +595,8 @@ void HomeScreen::DrawGameDetails(const DrawContext &ctx, const HomeModel &model)
     const GameEntry &game = games[m_focusIndex];
     const ThemeAsset *cover = model.covers != nullptr ? model.covers->Find(ctx.graphics, game) : nullptr;
     const std::string description = model.covers != nullptr ? model.covers->FindDescription(game) : std::string{};
+    const std::string displayTitle = model.covers != nullptr ? model.covers->FindDisplayTitle(game) : std::string{};
+    const std::string &shownTitle = !displayTitle.empty() ? displayTitle : game.title;
 
     // Left cover thumbnail box
     const float pad = ctx.layout.Scale(22.0f);
@@ -553,7 +625,7 @@ void HomeScreen::DrawGameDetails(const DrawContext &ctx, const HomeModel &model)
     float y = card.pos.y + pad;
 
     ctx.drawList->PushClipRect(ImVec2(infoX, y), ImVec2(infoX + infoW, y + ctx.layout.Scale(36.0f)), true);
-    DrawLabel(ctx, nerdFont, 28.0f, {infoX, y}, IM_COL32(240, 250, 255, 255), game.title);
+    DrawLabel(ctx, nerdFont, 28.0f, {infoX, y}, IM_COL32(240, 250, 255, 255), shownTitle);
     ctx.drawList->PopClipRect();
     y += ctx.layout.Scale(38.0f);
 
@@ -584,7 +656,7 @@ void HomeScreen::DrawGameDetails(const DrawContext &ctx, const HomeModel &model)
             ? description
             : fmt::format("{} ({}) for the Sega Saturn. Published by {} ({}). Compatible with {}. Press A to launch "
                           "this disc.",
-                          game.title, FormatRegion(game.region), FormatMaker(game.makerId),
+                          shownTitle, FormatRegion(game.region), FormatMaker(game.makerId),
                           game.productCode.empty() ? "Saturn CD-ROM" : game.productCode,
                           FormatPeripherals(game.peripherals));
 
@@ -595,6 +667,13 @@ void HomeScreen::DrawGameDetails(const DrawContext &ctx, const HomeModel &model)
 
 void HomeScreen::DrawSpheres(const DrawContext &ctx, const HomeModel &model, HomeResult &result) {
     const std::span<const Option> options = OptionsFor(model);
+    if (options.empty()) {
+        return;
+    }
+
+    const bool applyingFocus = m_focusRequested;
+    const std::size_t prevFocus = m_focusIndex;
+    const std::size_t targetFocus = std::min(m_requestedFocusIndex, options.size() - 1);
 
     if (model.showWizard || model.biosMissing) {
         // Single row of spheres overlapping the top of the bottom dashboard (y = 735, dashboard starts at y = 675)
@@ -604,27 +683,43 @@ void HomeScreen::DrawSpheres(const DrawContext &ctx, const HomeModel &model, Hom
             const Vec2 refPos{510.0f + (1410.0f - 510.0f) * t, 760.0f};
             const Vec2 center = ctx.layout.CanvasPoint(refPos);
 
-            if (i == 0 && m_focusRequested) {
+            if (m_focusRequested && i == targetFocus) {
                 ImGui::SetKeyboardFocusHere();
+                m_focusKind = FocusKind::Sphere;
+                m_focusIndex = i;
                 m_focusRequested = false;
             }
             if (SphereButton(ctx, option.id, option.assetKey, option.iconGlyph, center, 40.0f, option.color,
-                             m_spheres[i])) {
+                             m_spheres[i]) &&
+                model.inputEnabled) {
                 result.action = option.action;
             }
             const bool focused = ImGui::IsItemFocused();
-            if (focused) {
+            if (!applyingFocus && focused) {
                 m_focusKind = FocusKind::Sphere;
                 m_focusIndex = i;
             }
             DrawDotTextCentered(ctx, ctx.layout.CanvasPoint({refPos.x, refPos.y + 62.0f}), 2.4f, option.label,
                                 focused ? IM_COL32(255, 255, 255, 255) : IM_COL32(165, 210, 240, 210));
         }
+
+        if (model.inputEnabled && options.size() > 1 && !applyingFocus && !m_focusRequested &&
+            prevFocus == m_focusIndex) {
+            const bool left = ImGui::IsKeyPressed(ImGuiKey_GamepadDpadLeft, true) ||
+                              ImGui::IsKeyPressed(ImGuiKey_GamepadLStickLeft, true);
+            const bool right = ImGui::IsKeyPressed(ImGuiKey_GamepadDpadRight, true) ||
+                               ImGui::IsKeyPressed(ImGuiKey_GamepadLStickRight, true);
+            if (left && m_focusIndex == 0) {
+                RequestFocusAt(options.size() - 1);
+            } else if (right && m_focusIndex == options.size() - 1) {
+                RequestFocusAt(0);
+            }
+        }
         return;
     }
 
     // Saturn BIOS 3x2 sphere matrix lowered so the bottom row overlaps the bottom dashboard (which starts at y = 675)
-    constexpr int kColumns = 3;
+    constexpr std::size_t kColumns = 3;
     constexpr std::array<float, kColumns> kColX{765.0f, 960.0f, 1155.0f};
     constexpr std::array<float, 2> kRowY{565.0f, 720.0f};
     constexpr float kSphereRadius = 46.0f;
@@ -636,21 +731,53 @@ void HomeScreen::DrawSpheres(const DrawContext &ctx, const HomeModel &model, Hom
         const Vec2 refPos{kColX[col], kRowY[row]};
         const Vec2 center = ctx.layout.CanvasPoint(refPos);
 
-        if (i == 0 && m_focusRequested) {
+        if (m_focusRequested && i == targetFocus) {
             ImGui::SetKeyboardFocusHere();
+            m_focusKind = FocusKind::Sphere;
+            m_focusIndex = i;
             m_focusRequested = false;
         }
         if (SphereButton(ctx, option.id, option.assetKey, option.iconGlyph, center, kSphereRadius, option.color,
-                         m_spheres[i])) {
+                         m_spheres[i]) &&
+            model.inputEnabled) {
             result.action = option.action;
         }
         const bool focused = ImGui::IsItemFocused();
-        if (focused) {
+        if (!applyingFocus && focused) {
             m_focusKind = FocusKind::Sphere;
             m_focusIndex = i;
         }
         DrawDotTextCentered(ctx, ctx.layout.CanvasPoint({refPos.x, refPos.y + kSphereRadius + 22.0f}), 2.4f,
                             option.label, focused ? IM_COL32(255, 255, 255, 255) : IM_COL32(165, 210, 240, 210));
+    }
+
+    // Wrap around horizontally within each row and vertically between top and bottom rows
+    if (model.inputEnabled && options.size() > 1 && !applyingFocus && !m_focusRequested &&
+        prevFocus == m_focusIndex && m_focusIndex < options.size()) {
+        const std::size_t col = m_focusIndex % kColumns;
+        const std::size_t row = m_focusIndex / kColumns;
+        const std::size_t rowStart = row * kColumns;
+        const std::size_t rowEnd = std::min(rowStart + kColumns, options.size()) - 1;
+
+        const bool left = ImGui::IsKeyPressed(ImGuiKey_GamepadDpadLeft, true) ||
+                          ImGui::IsKeyPressed(ImGuiKey_GamepadLStickLeft, true);
+        const bool right = ImGui::IsKeyPressed(ImGuiKey_GamepadDpadRight, true) ||
+                           ImGui::IsKeyPressed(ImGuiKey_GamepadLStickRight, true);
+        const bool up = ImGui::IsKeyPressed(ImGuiKey_GamepadDpadUp, true) ||
+                        ImGui::IsKeyPressed(ImGuiKey_GamepadLStickUp, true);
+        const bool down = ImGui::IsKeyPressed(ImGuiKey_GamepadDpadDown, true) ||
+                          ImGui::IsKeyPressed(ImGuiKey_GamepadLStickDown, true);
+
+        if (left && col == 0 && rowEnd > rowStart) {
+            RequestFocusAt(rowEnd);
+        } else if (right && m_focusIndex == rowEnd && rowEnd > rowStart) {
+            RequestFocusAt(rowStart);
+        } else if (up && row == 0 && options.size() > kColumns) {
+            const std::size_t lastRowStart = ((options.size() - 1) / kColumns) * kColumns;
+            RequestFocusAt(std::min(lastRowStart + col, options.size() - 1));
+        } else if (down && m_focusIndex + kColumns >= options.size() && options.size() > kColumns) {
+            RequestFocusAt(std::min(col, options.size() - 1));
+        }
     }
 }
 

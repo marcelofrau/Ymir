@@ -68,7 +68,7 @@ class HomeScreen {
 public:
     /// @brief Moves the focus to the first option on the next frame. Call when the screen is shown.
     void RequestFocus() {
-        m_focusRequested = true;
+        RequestFocusAt(0);
     }
 
     /// @brief Returns true when the library grid sub-view is open inside the home screen.
@@ -79,13 +79,17 @@ public:
     /// @brief Switches the home screen to the initial Saturn BIOS sphere menu.
     void ShowSpheres() {
         m_view = View::Spheres;
-        m_focusRequested = true;
+        m_focusKind = FocusKind::Sphere;
+        m_focusIndex = 0;
+        RequestFocusAt(0);
     }
 
     /// @brief Switches the home screen to the game library grid.
     void ShowLibrary() {
         m_view = View::Library;
-        m_focusRequested = true;
+        m_focusKind = FocusKind::Game;
+        m_focusIndex = 0;
+        RequestFocusAt(0);
     }
 
     /// @brief Draws the screen. Must be called inside the shell window.
@@ -109,6 +113,11 @@ private:
     void DrawSpheres(const DrawContext &ctx, const HomeModel &model, HomeResult &result);
     void DrawSphereHeader(const DrawContext &ctx, const HomeModel &model);
 
+    void RequestFocusAt(std::size_t index) {
+        m_requestedFocusIndex = index;
+        m_focusRequested = true;
+    }
+
     static constexpr std::size_t kMaxSpheres = 6;
 
     std::array<SphereState, kMaxSpheres> m_spheres{};
@@ -118,6 +127,7 @@ private:
     View m_view = View::Spheres;
     Tab m_tab = Tab::All;
     bool m_focusRequested = true;
+    std::size_t m_requestedFocusIndex = 0;
     bool m_lastShowWizard = false;
     bool m_lastBiosMissing = false;
 

@@ -20,6 +20,9 @@
 #include <util/rom_loader.hpp>
 
 #include <ymir/media/cd_interface.hpp>
+#if Ymir_FF_HOST_CD_DRIVES
+    #include <ymir/media/host_cd.hpp>
+#endif
 #include <ymir/media/saturn_header.hpp>
 #include <ymir/util/string.hpp>
 
@@ -32,6 +35,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <thread>
 
 namespace platform::uwp::shell {
@@ -128,7 +132,7 @@ void Shell::OnGamepadButton(SDL_GamepadButton button, bool down, std::uint64_t t
         return;
     }
 
-    if (!down) {
+    if (!down || m_launchingDisc) {
         return;
     }
 
@@ -164,6 +168,146 @@ void Shell::OnGamepadButton(SDL_GamepadButton button, bool down, std::uint64_t t
 void Shell::OnDiscLoaded() {
     // Runs on the emulator thread; the GUI thread picks it up on the next frame
     m_discLoaded = true;
+}
+
+void Shell::OnDiscLoadFailed(std::string detail) {
+    // Runs on the emulator thread; the GUI thread picks it up on the next frame
+    std::scoped_lock lock{m_discLoadErrorMutex};
+    m_pendingDiscLoadError = std::move(detail);
+}
+
+void Shell::OnHostDriveResult(HostDriveStatus status, std::string detail) {
+    {
+        std::scoped_lock lock{m_opticalResultMutex};
+        m_pendingHostDriveResult = PendingHostDriveResult{status, std::move(detail)};
+    }
+    if (status == HostDriveStatus::Booted) {
+        m_discLoaded = true;
+    }
+}
+
+void Shell::SetRestProbeEndpoint(std::string endpoint) {
+    m_restProbeEndpoint = std::move(endpoint);
+}
+
+std::string Shell::GetScreenName() const {
+    if (!IsActive()) {
+        return "desktop";
+    }
+    switch (m_screen) {
+    case Screen::Home: return "home";
+    case Screen::InGame: return "in_game";
+    case Screen::Paused: return "paused";
+    }
+    return "unknown";
+}
+
+nlohmann::json Shell::GetCatalogDiagnosticsJson() const {
+    const std::vector<GameEntry> games = m_library != nullptr ? m_library->Games() : std::vector<GameEntry>{};
+    const std::vector<SkippedGameEntry> skipped =
+        m_library != nullptr ? m_library->SkippedFiles() : std::vector<SkippedGameEntry>{};
+    nlohmann::json skippedArr = nlohmann::json::array();
+    for (const auto &s : skipped) {
+        skippedArr.push_back({{"path", s.path}, {"reason", s.reason}});
+    }
+    nlohmann::json result{
+        {"scanning", m_library != nullptr && m_library->Scanning()},
+        {"scanProgress", m_library != nullptr ? m_library->ScanProgress() : 0},
+        {"lastCandidateCount", m_library != nullptr ? m_library->LastCandidateCount() : 0},
+        {"gameCount", games.size()},
+        {"skippedCount", skipped.size()},
+        {"skippedFiles", std::move(skippedArr)},
+    };
+    if (m_covers != nullptr) {
+        nlohmann::json coverDiag = m_covers->GetDiagnosticsJson(games);
+        for (auto it = coverDiag.begin(); it != coverDiag.end(); ++it) {
+            result[it.key()] = std::move(it.value());
+        }
+    }
+    return result;
+}
+
+nlohmann::json Shell::RefreshCatalogFromProbe(bool forceCovers, bool rescanLibrary) {
+    if (m_covers != nullptr) {
+        m_covers->Refresh(forceCovers);
+        if (!rescanLibrary && m_library != nullptr) {
+            m_covers->PrefetchGames(m_library->Games());
+        }
+    }
+    if (rescanLibrary) {
+        m_pendingProbeRescan.store(true, std::memory_order_release);
+    }
+    return {
+        {"ok", true},
+        {"forceCovers", forceCovers},
+        {"rescanLibrary", rescanLibrary},
+    };
+}
+
+nlohmann::json Shell::RunCatalogProbeJson() {
+    if (m_covers == nullptr) {
+        return {{"ok", false}, {"error", "cover_cache_not_initialized"}};
+    }
+    const std::vector<GameEntry> games = m_library != nullptr ? m_library->Games() : std::vector<GameEntry>{};
+    return m_covers->RunNetworkProbe(games);
+}
+
+nlohmann::json Shell::EnqueueRemoteControl(const std::string &action, int index) {
+    {
+        std::scoped_lock lk{m_remoteCmdMutex};
+        m_remoteCommands.push_back(RemoteCommand{.action = action, .index = index});
+    }
+    return {{"ok", true}, {"queued", action}, {"index", index}};
+}
+
+void Shell::ProcessRemoteCommands() {
+    std::vector<RemoteCommand> pending;
+    {
+        std::scoped_lock lk{m_remoteCmdMutex};
+        pending.swap(m_remoteCommands);
+    }
+    for (const auto &cmd : pending) {
+        if (cmd.action == "home") {
+            if (!IsActive()) {
+                SetMode(UIMode::Shell);
+            }
+            ShowMainMenu();
+        } else if (cmd.action == "library") {
+            if (!IsActive()) {
+                SetMode(UIMode::Shell);
+            }
+            ShowGameLibrary();
+        } else if (cmd.action == "load_disc") {
+            if (!IsActive()) {
+                SetMode(UIMode::Shell);
+            }
+            ShowMainMenu();
+            OpenLoadDisc();
+        } else if (cmd.action == "desktop") {
+            SwitchToDesktop();
+        } else if (cmd.action == "pause") {
+            OpenPause();
+        } else if (cmd.action == "resume") {
+            EnterGame();
+        } else if (cmd.action == "reset") {
+            m_context.EnqueueEvent(app::events::emu::SoftReset());
+        } else if (cmd.action == "hard_reset") {
+            m_context.EnqueueEvent(app::events::emu::HardReset());
+        } else if (cmd.action == "boot_cd") {
+#if Ymir_FF_HOST_CD_DRIVES
+            const auto drives = ymir::media::host::EnumerateHostCDDrives();
+            if (!drives.empty()) {
+                BootPhysicalDisc(drives.front().path, drives.front().GetDisplayPath());
+            } else {
+                BootPhysicalDisc("", "Optical Drive");
+            }
+#endif
+        } else if (cmd.action == "launch") {
+            if (cmd.index >= 0 && static_cast<std::size_t>(cmd.index) < m_games.size()) {
+                LaunchGame(m_games[static_cast<std::size_t>(cmd.index)].path);
+            }
+        }
+    }
 }
 
 // -----------------------------------------------------------------------------
@@ -209,13 +353,17 @@ void Shell::EnterGame() {
     m_screen = Screen::InGame;
     m_sessionStarted = true;
     m_gameEnteredTime = m_time;
+    m_launchingDisc = false;
+    m_launchingTitle.clear();
     m_overlay.CloseAll();
     m_music.SetPlaying(false);
 
     // The button that confirmed the choice is still down; make sure the Saturn does not see a stale press
     m_context.inputContext.ResetAllGamepadInputs();
 
-    if (m_pausedByShell) {
+    // Always unpause when explicitly entering the game from the shell, even if m_pausedByShell fell out of sync
+    // across startup or screen transitions.
+    if (m_pausedByShell || m_context.paused) {
         m_context.EnqueueEvent(app::events::emu::SetPaused(false));
         m_pausedByShell = false;
     }
@@ -343,9 +491,59 @@ void Shell::HandleHomeAction(const HomeResult &result) {
 }
 
 void Shell::LaunchGame(const std::filesystem::path &path) {
+    if (m_launchingDisc) {
+        return;
+    }
+    if (m_context.iplRomPath.empty()) {
+        m_marquee.Post("Select a Saturn BIOS before launching a game");
+        devlog::warn<grp::shell>("Cannot launch {}: no IPL ROM configured", path);
+        return;
+    }
+
+    // Resolve a friendly display title for the loading banner
+    std::string title = ToUtf8(path.stem());
+    for (const GameEntry &game : m_games) {
+        if (game.path == path) {
+            if (m_covers != nullptr) {
+                const std::string displayTitle = m_covers->FindDisplayTitle(game);
+                if (!displayTitle.empty()) {
+                    title = displayTitle;
+                    break;
+                }
+            }
+            if (!game.title.empty()) {
+                title = game.title;
+            }
+            break;
+        }
+    }
+
     // The shell switches to the game once the emulator thread reports the disc as loaded
-    m_marquee.Post("Loading " + ToUtf8(path.stem()));
+    m_overlay.CloseAll();
+    m_launchingDisc = true;
+    m_launchingTitle = title;
+    m_launchingStartTime = m_time;
+    devlog::info<grp::shell>("Launching disc: {} ({})", title, path);
+    m_marquee.Post("Loading " + title);
     m_context.EnqueueEvent(app::events::emu::LoadDisc(path));
+}
+
+void Shell::ProcessDiscLoadFailure() {
+    std::optional<std::string> failedDetail;
+    {
+        std::scoped_lock lock{m_discLoadErrorMutex};
+        failedDetail.swap(m_pendingDiscLoadError);
+    }
+    if (!failedDetail) {
+        return;
+    }
+
+    const std::string label = !m_launchingTitle.empty() ? m_launchingTitle : *failedDetail;
+    m_launchingDisc = false;
+    m_launchingTitle.clear();
+    m_focusWindow = true;
+    m_marquee.Post("Could not load " + label);
+    devlog::warn<grp::shell>("Disc launch failed for {}", label);
 }
 
 void Shell::OpenFilePicker(FilePickerMode mode, std::filesystem::path initialDir) {
@@ -413,10 +611,162 @@ void Shell::ProcessPickerLoad() {
 }
 
 void Shell::OpenLoadDisc() {
+    m_opticalBooting = false;
+    m_opticalStatusMessage.clear();
+    m_opticalStatusIsError = false;
+    StartOpticalDriveScan();
+    m_overlay.Push(BuildLoadDiscScreen());
+}
+
+void Shell::OpenDiscImagePicker() {
     // Open the custom shell file picker starting in the first library folder (or the drives root)
     const std::filesystem::path startDir =
         !m_config.libraryFolders.empty() ? m_config.libraryFolders.front() : std::filesystem::path{};
     OpenFilePicker(FilePickerMode::Disc, startDir);
+}
+
+void Shell::StartOpticalDriveScan() {
+#if Ymir_FF_HOST_CD_DRIVES
+    auto state = std::make_shared<OpticalScanState>();
+    m_opticalScan = state;
+    m_opticalScanning = true;
+
+    // Snapshot any drive already held open by the Saturn so the probe does not steal or close its active handle.
+    std::string activeDrivePath;
+    ymir::media::DriveState activeDriveState = ymir::media::DriveState::Unknown;
+    {
+        std::unique_lock lock{m_context.locks.disc};
+        activeDrivePath = ToUtf8(m_context.state.loadedDiscDrivePath);
+        if (!activeDrivePath.empty()) {
+            activeDriveState = m_context.saturn.GetCDInterface().GetDriveState();
+        }
+    }
+
+    std::thread([state = std::move(state), activeDrivePath = std::move(activeDrivePath), activeDriveState] {
+        std::vector<OpticalDriveEntry> entries;
+        const auto drives = ymir::media::host::EnumerateHostCDDrives();
+        for (const auto &info : drives) {
+            OpticalDriveEntry entry{};
+            entry.path = info.path;
+            entry.displayName = info.GetDisplayPath();
+            if (!activeDrivePath.empty() &&
+                (info.path == activeDrivePath || entry.displayName == activeDrivePath)) {
+                entry.state = activeDriveState;
+            } else {
+                const ymir::media::host::DeviceHandle handle = ymir::media::host::OpenCDDrive(info.path);
+                if (handle != ymir::media::host::kInvalidDeviceHandle) {
+                    entry.state = ymir::media::host::PollDriveState(handle);
+                    ymir::media::host::CloseDeviceHandle(handle);
+                } else {
+                    entry.state = ymir::media::DriveState::Unknown;
+                }
+            }
+            entries.push_back(std::move(entry));
+        }
+
+        std::scoped_lock lock{state->mutex};
+        state->drives = std::move(entries);
+        state->complete = true;
+    }).detach();
+#else
+    m_opticalDrives.clear();
+    m_opticalScanning = false;
+#endif
+}
+
+void Shell::ProcessOpticalDriveScan() {
+    const std::shared_ptr<OpticalScanState> state = m_opticalScan;
+    if (!state) {
+        return;
+    }
+
+    {
+        std::scoped_lock lock{state->mutex};
+        if (!state->complete) {
+            return;
+        }
+        m_opticalDrives = std::move(state->drives);
+    }
+    m_opticalScan.reset();
+    m_opticalScanning = false;
+
+    if (m_overlay.TopScreenTitle() == "LOAD DISC") {
+        m_overlay.Replace(BuildLoadDiscScreen(), false);
+    }
+}
+
+void Shell::ProcessOpticalDriveResult() {
+    std::optional<PendingHostDriveResult> result;
+    {
+        std::scoped_lock lock{m_opticalResultMutex};
+        result.swap(m_pendingHostDriveResult);
+    }
+    if (!result) {
+        return;
+    }
+
+    m_opticalBooting = false;
+    switch (result->status) {
+    case HostDriveStatus::Booted:
+        m_opticalStatusMessage.clear();
+        m_opticalStatusIsError = false;
+        m_marquee.Post(result->detail.empty() ? std::string{"Booting CD from optical drive"}
+                                              : ("Booting " + result->detail + " from optical drive"));
+        return;
+    case HostDriveStatus::NoDisc:
+        m_opticalStatusMessage = result->detail;
+        m_opticalStatusIsError = true;
+        for (auto &drive : m_opticalDrives) {
+            drive.state = ymir::media::DriveState::NoDisc;
+        }
+        m_marquee.Post("No disc in optical drive");
+        break;
+    case HostDriveStatus::TrayOpen:
+        m_opticalStatusMessage = result->detail;
+        m_opticalStatusIsError = true;
+        for (auto &drive : m_opticalDrives) {
+            drive.state = ymir::media::DriveState::TrayOpen;
+        }
+        m_marquee.Post("Optical drive tray is open");
+        break;
+    case HostDriveStatus::OpenFailed:
+        m_opticalStatusMessage = result->detail;
+        m_opticalStatusIsError = true;
+        m_marquee.Post("Could not open optical drive");
+        break;
+    }
+
+    if (m_overlay.TopScreenTitle() == "LOAD DISC") {
+        m_overlay.Replace(BuildLoadDiscScreen(), false);
+    }
+}
+
+void Shell::BootPhysicalDisc(const std::string &drivePath, const std::string &displayName) {
+    if (m_opticalBooting) {
+        return;
+    }
+    if (m_context.iplRomPath.empty()) {
+        m_opticalStatusMessage = "A Sega Saturn BIOS (IPL ROM) is required before booting a physical disc.";
+        m_opticalStatusIsError = true;
+        m_marquee.Post("Select a Saturn BIOS before booting a disc");
+        if (m_overlay.TopScreenTitle() == "LOAD DISC") {
+            m_overlay.Replace(BuildLoadDiscScreen(), false);
+        }
+        return;
+    }
+
+    m_music.PlaySfx(Sfx::Select);
+    m_opticalBooting = true;
+    m_opticalStatusMessage =
+        displayName.empty() ? "Opening optical drive and reading disc..."
+                            : ("Opening " + displayName + " and checking disc...");
+    m_opticalStatusIsError = false;
+    m_marquee.Post("Checking optical drive...");
+    m_context.EnqueueEvent(app::events::emu::OpenHostDevice(drivePath));
+
+    if (m_overlay.TopScreenTitle() == "LOAD DISC") {
+        m_overlay.Replace(BuildLoadDiscScreen(), false);
+    }
 }
 
 void Shell::OpenBiosPicker() {
@@ -550,6 +900,9 @@ void Shell::RefreshLibrary() {
     if (m_library->Version() != m_libraryVersion) {
         m_libraryVersion = m_library->Version();
         m_games = m_library->Games();
+        if (m_covers != nullptr && !m_games.empty()) {
+            m_covers->PrefetchGames(m_games);
+        }
     }
     const bool scanning = m_library->Scanning();
     if (m_wasScanning && !scanning) {
@@ -604,6 +957,10 @@ void Shell::Draw() {
     // Runs in every mode so a fade out that started before switching to the desktop interface still completes
     m_music.Update();
 
+    if (m_initialized) {
+        ProcessRemoteCommands();
+    }
+
     if (!IsActive() || !m_initialized) {
         // A disc loaded from the desktop interface must not throw the shell into the game the next time it is
         // shown
@@ -618,9 +975,15 @@ void Shell::Draw() {
     if (m_discLoaded.exchange(false)) {
         EnterGame();
     }
+    ProcessDiscLoadFailure();
     ProcessPickedBios();
     ProcessPickedFolder();
     ProcessPickerLoad();
+    ProcessOpticalDriveScan();
+    ProcessOpticalDriveResult();
+    if (m_pendingProbeRescan.exchange(false, std::memory_order_acq_rel)) {
+        StartLibraryScan();
+    }
     RefreshLibrary();
 
     switch (m_screen) {
@@ -684,7 +1047,7 @@ void Shell::DrawHome() {
     if (ImGui::Begin("##ymir_shell", nullptr, kFlags)) {
         windowFocused = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
         const DrawContext ctx = MakeContext(ImGui::GetWindowDrawList());
-        const HomeModel model = BuildHomeModel(windowFocused && !overlayOpen);
+        const HomeModel model = BuildHomeModel(windowFocused && !overlayOpen && !m_launchingDisc);
         UpdateMarquee(ctx, model);
         if (m_covers != nullptr) {
             m_covers->BeginFrame();
@@ -699,7 +1062,7 @@ void Shell::DrawHome() {
         DrawTopDashboard(ctx, m_marquee);
         result = m_home.Draw(ctx, model);
         DrawVersionLabel(ctx, kVersionText);
-        if (!overlayOpen) {
+        if (!overlayOpen && !m_launchingDisc) {
             legend = m_home.Legend(model);
             DrawLegend(ctx, legend);
         }
@@ -710,6 +1073,11 @@ void Shell::DrawHome() {
     ImGui::End();
     ImGui::PopStyleVar(2);
     ImGui::PopStyleColor();
+
+    if (m_launchingDisc) {
+        DrawLoadingBanner(MakeContext(ImGui::GetForegroundDrawList()));
+        return;
+    }
 
     // Overlays (settings...) over the home screen, with their own legend on top of the dimmed screen
     if (overlayOpen) {
@@ -729,13 +1097,63 @@ void Shell::DrawHome() {
     HandleHomeAction(result);
 }
 
+void Shell::DrawLoadingBanner(const DrawContext &ctx) {
+    const Rect display = ctx.layout.Display();
+    ImDrawList *dl = ctx.drawList;
+    dl->AddRectFilled(ToImVec2(display.pos),
+                      ImVec2(display.pos.x + display.size.x, display.pos.y + display.size.y),
+                      IM_COL32(2, 6, 16, 175));
+
+    const Rect panel{ctx.layout.CanvasPoint({520.0f, 410.0f}),
+                     {ctx.layout.Scale(880.0f), ctx.layout.Scale(230.0f)}};
+    const ImVec2 p0 = ToImVec2(panel.pos);
+    const ImVec2 p1(panel.pos.x + panel.size.x, panel.pos.y + panel.size.y);
+    const float rounding = ctx.layout.Scale(14.0f);
+    const float line = std::max(1.5f, ctx.layout.Scale(2.0f));
+    const float pulse = 0.65f + 0.35f * std::sin(static_cast<float>(m_time - m_launchingStartTime) * 6.0f);
+
+    dl->AddRectFilled(p0, p1, IM_COL32(6, 18, 42, 240), rounding);
+    dl->AddRect(p0, p1, IM_COL32(90, 220, 255, static_cast<int>(220 * pulse)), rounding, 0, line);
+
+    const float centerX = panel.pos.x + panel.size.x * 0.5f;
+    DrawDotTextCentered(ctx, {centerX, panel.pos.y + ctx.layout.Scale(46.0f)}, 4.2f, "LOADING DISC",
+                        IM_COL32(140, 235, 255, 255));
+
+    ImFont *nerdFont = ctx.theme.GetFont() != nullptr ? ctx.theme.GetFont() : ImGui::GetFont();
+    const std::string title = m_launchingTitle.empty() ? std::string{"Sega Saturn Disc"} : m_launchingTitle;
+    DrawLabelCentered(ctx, nerdFont, 28.0f, {centerX, panel.pos.y + ctx.layout.Scale(106.0f)},
+                      IM_COL32(245, 250, 255, 255), title);
+
+    // Animated indeterminate progress bar
+    const float barW = panel.size.x - ctx.layout.Scale(120.0f);
+    const float barH = ctx.layout.Scale(10.0f);
+    const float barX = centerX - barW * 0.5f;
+    const float barY = panel.pos.y + ctx.layout.Scale(148.0f);
+    dl->AddRectFilled(ImVec2(barX, barY), ImVec2(barX + barW, barY + barH), IM_COL32(20, 55, 95, 210), barH * 0.5f);
+    const float segW = barW * 0.28f;
+    const float t = static_cast<float>(std::fmod((m_time - m_launchingStartTime) * 0.85, 1.0));
+    const float segX = barX + (barW - segW) * (0.5f - 0.5f * std::cos(t * 6.2831853f));
+    dl->AddRectFilled(ImVec2(segX, barY), ImVec2(segX + segW, barY + barH), IM_COL32(95, 230, 255, 255), barH * 0.5f);
+
+    DrawLabelCentered(ctx, nerdFont, 18.0f, {centerX, panel.pos.y + ctx.layout.Scale(192.0f)},
+                      IM_COL32(160, 210, 240, 230), "Reading disc image and preparing Sega Saturn...");
+}
+
 void Shell::DrawPaused() {
+    if (m_launchingDisc) {
+        DrawLoadingBanner(MakeContext(ImGui::GetForegroundDrawList()));
+        return;
+    }
     // The pause menu floats over the frozen game; closing it with B resumes the game
     if (!m_overlay.IsOpen()) {
         EnterGame();
         return;
     }
     m_overlay.Draw(MakeContext(nullptr), true);
+    if (m_launchingDisc) {
+        DrawLoadingBanner(MakeContext(ImGui::GetForegroundDrawList()));
+        return;
+    }
     if (!m_overlay.IsOpen() && m_screen == Screen::Paused) {
         EnterGame();
         return;

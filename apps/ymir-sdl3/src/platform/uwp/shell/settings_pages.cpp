@@ -149,6 +149,38 @@ OverlayScreen Shell::BuildSettingsScreen() {
     // ---------------------------------------------------------------- Video
     {
         OverlayPage page{.title = "VIDEO", .rows = {}};
+        page.rows.push_back(OverlayRow::Choice(
+            "Scaling filter",
+            "Sharp keeps crisp pixel edges at any size; Nearest is raw pixels; Bilinear smooths the image.",
+            {"Sharp", "Nearest", "Bilinear"},
+            [this] {
+                switch (m_config.scalingFilter) {
+                case ScalingFilter::Sharp: return 0;
+                case ScalingFilter::Nearest: return 1;
+                case ScalingFilter::Bilinear: return 2;
+                }
+                return 0;
+            },
+            [this](int choice) {
+                m_config.scalingFilter = choice == 1   ? ScalingFilter::Nearest
+                                         : choice == 2 ? ScalingFilter::Bilinear
+                                                       : ScalingFilter::Sharp;
+                SaveConfig();
+            }));
+        page.rows.push_back(OverlayRow::Action(
+            "CRT filter...",
+            "Open CRT shader settings (presets, scanlines, curvature, phosphor mask, vignette).",
+            [this] { m_overlay.Push(BuildCrtFilterScreen()); },
+            [this] {
+                switch (m_config.crtMode) {
+                case CrtFilterMode::Off: return std::string{"Off"};
+                case CrtFilterMode::Scanlines: return std::string{"Scanlines"};
+                case CrtFilterMode::Subtle: return std::string{"CRT Subtle"};
+                case CrtFilterMode::Classic: return std::string{"CRT Classic"};
+                case CrtFilterMode::Arcade: return std::string{"CRT Arcade"};
+                }
+                return std::string{"Off"};
+            }));
         page.rows.push_back(OverlayRow::Toggle(
             "Hardware rendering",
             "Render VDP1 and VDP2 on the GPU with Direct3D 12. Faster, with extra enhancements (experimental).",
@@ -332,6 +364,15 @@ OverlayScreen Shell::BuildSettingsScreen() {
         page.rows.push_back(OverlayRow::Action(
             "Scan the library again", "Look for new or changed disc images in the library folders.",
             [this] { StartLibraryScan(); }, [this] { return fmt::format("{} games", m_games.size()); }));
+        page.rows.push_back(OverlayRow::Action(
+            "Refresh covers & metadata",
+            "Re-match every game against the Libretro Saturn boxart index and re-fetch game synopses.",
+            [this] {
+                if (m_covers != nullptr) {
+                    m_covers->Refresh(true);
+                    m_marquee.Post("Refreshing cover art and game metadata...");
+                }
+            }));
         for (std::size_t i = 0; i < m_config.libraryFolders.size(); ++i) {
             const std::filesystem::path folder = m_config.libraryFolders[i];
             page.rows.push_back(OverlayRow::Action(
@@ -486,20 +527,25 @@ OverlayScreen Shell::BuildSettingsScreen() {
             y += cardH + dctx.layout.Scale(18.0f);
 
             // Bottom System Summary Bar
-            const Rect sysCard{{rect.pos.x, y}, {rect.size.x, dctx.layout.Scale(126.0f)}};
+            const Rect sysCard{{rect.pos.x, y}, {rect.size.x, dctx.layout.Scale(148.0f)}};
             drawCardFrame(sysCard, "SYSTEM & PROFILE STATUS", "\xEF\x8B\x9B", IM_COL32(80, 220, 165, 225));
             const float sx = sysCard.pos.x + dctx.layout.Scale(20.0f);
             const std::string biosStr =
                 ctx.iplRomPath.empty() ? std::string{"Not configured"} : ToUtf8(ctx.iplRomPath.filename());
+            const std::string probeStr = m_restProbeEndpoint.empty() ? std::string{"Disabled"} : m_restProbeEndpoint;
             const std::string line1 =
-                fmt::format("Active BIOS: {}   |   Games in Library: {}   |   Library Folders: {}", biosStr,
+                fmt::format("Active BIOS: {}   |   Games: {}   |   Folders: {}", biosStr,
                             m_games.size(), m_config.libraryFolders.size());
             const std::string line2 =
+                fmt::format("Diagnostics REST Probe: {}  (/api/perf, /api/cd, /api/catalog, /api/logs)", probeStr);
+            const std::string line3 =
                 fmt::format("Profile Path: {}", ToUtf8(ctx.profile.GetPath(app::ProfilePath::Root)));
-            DrawLabel(dctx, nerdFont, 22.0f, {sx, sysCard.pos.y + dctx.layout.Scale(54.0f)},
+            DrawLabel(dctx, nerdFont, 21.0f, {sx, sysCard.pos.y + dctx.layout.Scale(50.0f)},
                       IM_COL32(235, 245, 255, 255), line1, sysCard.size.x - dctx.layout.Scale(40.0f));
-            DrawLabel(dctx, nerdFont, 19.0f, {sx, sysCard.pos.y + dctx.layout.Scale(86.0f)},
-                      IM_COL32(165, 205, 235, 240), line2, sysCard.size.x - dctx.layout.Scale(40.0f));
+            DrawLabel(dctx, nerdFont, 19.0f, {sx, sysCard.pos.y + dctx.layout.Scale(80.0f)},
+                      IM_COL32(120, 235, 200, 255), line2, sysCard.size.x - dctx.layout.Scale(40.0f));
+            DrawLabel(dctx, nerdFont, 18.0f, {sx, sysCard.pos.y + dctx.layout.Scale(110.0f)},
+                      IM_COL32(165, 205, 235, 240), line3, sysCard.size.x - dctx.layout.Scale(40.0f));
         };
         screen.pages.push_back(std::move(page));
     }
@@ -560,13 +606,113 @@ OverlayScreen Shell::BuildPauseScreen() {
         ctx.EnqueueEvent(app::events::emu::HardReset());
         EnterGame();
     }));
-    page.rows.push_back(
-        OverlayRow::Action("Change disc", "Load another disc image with the file picker.", [this] { OpenLoadDisc(); }));
+    page.rows.push_back(OverlayRow::Action(
+        "Change disc", "Load another disc image or boot a physical CD from the optical drive.",
+        [this] { OpenLoadDisc(); }));
     page.rows.push_back(OverlayRow::Action("Settings", "System, video, audio, controls and more.",
                                            [this] { m_overlay.Push(BuildSettingsScreen()); }));
     page.rows.push_back(OverlayRow::Action("Original GUI",
                                            "Switch to the original desktop interface. Press View to return.",
                                            [this] { SwitchToDesktop(); }));
+    screen.pages.push_back(std::move(page));
+    return screen;
+}
+
+OverlayScreen Shell::BuildCrtFilterScreen() {
+    OverlayScreen screen{.title = "CRT FILTER", .pages = {}};
+    OverlayPage page{.title = "SHADER", .rows = {}};
+
+    const auto crtActive = [this] { return m_config.crtMode != CrtFilterMode::Off; };
+
+    page.rows.push_back(OverlayRow::Choice(
+        "CRT filter",
+        "Single-pass GPU CRT shader. Selecting a preset fills tuned defaults below; press B to return.",
+        {"Off", "Scanlines", "CRT Subtle", "CRT Classic", "CRT Arcade"},
+        [this] {
+            switch (m_config.crtMode) {
+            case CrtFilterMode::Off: return 0;
+            case CrtFilterMode::Scanlines: return 1;
+            case CrtFilterMode::Subtle: return 2;
+            case CrtFilterMode::Classic: return 3;
+            case CrtFilterMode::Arcade: return 4;
+            }
+            return 0;
+        },
+        [this](int choice) {
+            const auto preset = choice == 1   ? CrtFilterMode::Scanlines
+                                : choice == 2 ? CrtFilterMode::Subtle
+                                : choice == 3 ? CrtFilterMode::Classic
+                                : choice == 4 ? CrtFilterMode::Arcade
+                                              : CrtFilterMode::Off;
+            m_config.ApplyCrtPreset(preset);
+            SaveConfig();
+        }));
+
+    OverlayRow scanlines = OverlayRow::Slider(
+        "Scanline intensity", "Horizontal scanline darkness.", 0.0f, 1.0f, 0.05f,
+        [this] { return m_config.crtScanlineStrength; },
+        [this](float value) {
+            m_config.crtScanlineStrength = value;
+            SaveConfig();
+        },
+        Percent);
+    scanlines.enabled = crtActive;
+    page.rows.push_back(std::move(scanlines));
+
+    OverlayRow curvature = OverlayRow::Slider(
+        "CRT curvature", "Tube screen barrel curvature and rounded bezel (0% = flat).", 0.0f, 1.0f, 0.10f,
+        [this] { return m_config.crtCurvature; },
+        [this](float value) {
+            m_config.crtCurvature = value;
+            SaveConfig();
+        },
+        Percent);
+    curvature.enabled = crtActive;
+    page.rows.push_back(std::move(curvature));
+
+    OverlayRow maskType = OverlayRow::Choice(
+        "Phosphor mask", "RGB phosphor triad pattern.", {"Off", "Aperture grille", "Slot mask"},
+        [this] {
+            switch (m_config.crtMaskType) {
+            case CrtMaskType::Off: return 0;
+            case CrtMaskType::ApertureGrille: return 1;
+            case CrtMaskType::SlotMask: return 2;
+            }
+            return 0;
+        },
+        [this](int choice) {
+            m_config.crtMaskType = choice == 1   ? CrtMaskType::ApertureGrille
+                                   : choice == 2 ? CrtMaskType::SlotMask
+                                                 : CrtMaskType::Off;
+            if (m_config.crtMaskType != CrtMaskType::Off && m_config.crtMaskStrength < 0.05f) {
+                m_config.crtMaskStrength = 0.35f;
+            }
+            SaveConfig();
+        });
+    maskType.enabled = crtActive;
+    page.rows.push_back(std::move(maskType));
+
+    OverlayRow maskStrength = OverlayRow::Slider(
+        "Phosphor intensity", "Strength of the RGB phosphor mask.", 0.0f, 1.0f, 0.05f,
+        [this] { return m_config.crtMaskStrength; },
+        [this](float value) {
+            m_config.crtMaskStrength = value;
+            SaveConfig();
+        },
+        Percent);
+    maskStrength.enabled = crtActive;
+    page.rows.push_back(std::move(maskStrength));
+
+    OverlayRow vignette = OverlayRow::Slider(
+        "CRT vignette", "Gentle corner shading.", 0.0f, 1.0f, 0.10f, [this] { return m_config.crtVignette; },
+        [this](float value) {
+            m_config.crtVignette = value;
+            SaveConfig();
+        },
+        Percent);
+    vignette.enabled = crtActive;
+    page.rows.push_back(std::move(vignette));
+
     screen.pages.push_back(std::move(page));
     return screen;
 }
@@ -580,6 +726,137 @@ OverlayScreen Shell::BuildResetConfirmScreen() {
         "Reset all saved data",
         "Delete saved settings, library cache, save states and backup memory, returning Ymir to its initial state.",
         [this] { ResetAllSavedData(); }));
+    screen.pages.push_back(std::move(page));
+    return screen;
+}
+
+OverlayScreen Shell::BuildLoadDiscScreen() {
+    OverlayScreen screen{.title = "LOAD DISC", .pages = {}};
+    OverlayPage page{.title = "DISC SOURCE", .rows = {}};
+
+    // Option 1: Load a disc image file (.cue, .chd, .iso, .ccd, .mds)
+    {
+        OverlayRow imageRow = OverlayRow::Action(
+            "Load Disc Image (ISO / CUE / CHD...)",
+            "Browse USB or local storage to boot a Sega Saturn disc image (.cue, .chd, .iso, .ccd, .mds).",
+            [this] { OpenDiscImagePicker(); }, [] { return std::string{"BROWSE"}; });
+        imageRow.icon = "\xEF\x81\xBC"; // fa-folder-open (U+F07C)
+        imageRow.iconColor = IM_COL32(90, 215, 255, 255);
+        imageRow.useNerdFont = true;
+        page.rows.push_back(std::move(imageRow));
+    }
+
+    // Option 2: Boot a physical Sega Saturn CD from the console's optical drive
+#if Ymir_FF_HOST_CD_DRIVES
+    if (m_opticalBooting) {
+        OverlayRow bootingRow = OverlayRow::Info(
+            "Booting from Optical Drive...", [] { return std::string{"PLEASE WAIT"}; },
+            "Opening the optical drive and reading the inserted Sega Saturn disc.");
+        bootingRow.icon = "\xEF\x94\x9F"; // fa-compact-disc (U+F51F)
+        bootingRow.iconColor = IM_COL32(90, 225, 255, 255);
+        bootingRow.useNerdFont = true;
+        page.rows.push_back(std::move(bootingRow));
+    } else if (m_opticalScanning) {
+        OverlayRow scanningRow = OverlayRow::Info(
+            "Checking Optical Drive...", [] { return std::string{"SCANNING"}; },
+            "Detecting the console optical drive and checking whether a disc is inserted.");
+        scanningRow.icon = "\xEF\x94\x9F"; // fa-compact-disc (U+F51F)
+        scanningRow.iconColor = IM_COL32(150, 220, 255, 255);
+        scanningRow.useNerdFont = true;
+        page.rows.push_back(std::move(scanningRow));
+    } else if (m_opticalDrives.empty()) {
+        OverlayRow noDriveRow = OverlayRow::Action(
+            "Boot Physical CD (Optical Drive)",
+            "No optical CD/DVD drive was detected on this device (Xbox Series S has no disc drive). Press A to check "
+            "again.",
+            [this] {
+                m_opticalStatusMessage = "No optical drive found on this device.";
+                m_opticalStatusIsError = true;
+                StartOpticalDriveScan();
+                m_overlay.Replace(BuildLoadDiscScreen(), false);
+            },
+            [] { return std::string{"NO DRIVE"}; });
+        noDriveRow.icon = "\xEF\x94\x9F"; // fa-compact-disc (U+F51F)
+        noDriveRow.iconColor = IM_COL32(150, 175, 200, 210);
+        noDriveRow.useNerdFont = true;
+        page.rows.push_back(std::move(noDriveRow));
+    } else {
+        for (std::size_t i = 0; i < m_opticalDrives.size(); ++i) {
+            const OpticalDriveEntry &drive = m_opticalDrives[i];
+            const std::string label =
+                m_opticalDrives.size() == 1
+                    ? std::string{"Boot Physical CD (Optical Drive)"}
+                    : fmt::format("Boot Physical CD ({})",
+                                  drive.displayName.empty() ? fmt::format("Drive {}", i + 1) : drive.displayName);
+
+            std::string badge;
+            std::string help;
+            ImU32 iconColor = IM_COL32(90, 215, 255, 255);
+            switch (drive.state) {
+            case ymir::media::DriveState::MediaPresent:
+                badge = "DISC READY";
+                help = "Disc detected in the optical drive. Press A to boot it on the Sega Saturn.";
+                iconColor = IM_COL32(60, 235, 145, 255);
+                break;
+            case ymir::media::DriveState::NoDisc:
+                badge = "NO DISC";
+                help = "No disc detected in the drive. Insert a Sega Saturn CD, wait a moment for spin-up, and press "
+                       "A to try booting.";
+                iconColor = IM_COL32(255, 185, 70, 255);
+                break;
+            case ymir::media::DriveState::TrayOpen:
+                badge = "TRAY OPEN";
+                help = "The optical drive tray is open. Close the tray with a Sega Saturn disc inserted and press A.";
+                iconColor = IM_COL32(255, 165, 70, 255);
+                break;
+            default:
+                badge = "CHECK / BOOT";
+                help = "Press A to open the optical drive, check for a Sega Saturn disc, and boot it.";
+                iconColor = IM_COL32(120, 215, 255, 255);
+                break;
+            }
+
+            const std::string drivePath = drive.path;
+            const std::string displayName = drive.displayName;
+            OverlayRow driveRow = OverlayRow::Action(
+                label, std::move(help), [this, drivePath, displayName] { BootPhysicalDisc(drivePath, displayName); },
+                [badge] { return badge; });
+            driveRow.icon = "\xEF\x94\x9F"; // fa-compact-disc (U+F51F)
+            driveRow.iconColor = iconColor;
+            driveRow.useNerdFont = true;
+            page.rows.push_back(std::move(driveRow));
+        }
+    }
+
+    if (!m_opticalBooting && !m_opticalScanning) {
+        OverlayRow refreshRow = OverlayRow::Action(
+            "Refresh Optical Drive",
+            "Re-check the Xbox optical drive after inserting, swapping, or closing the tray on a physical CD.",
+            [this] {
+                m_opticalStatusMessage.clear();
+                m_opticalStatusIsError = false;
+                StartOpticalDriveScan();
+                m_overlay.Replace(BuildLoadDiscScreen(), false);
+            },
+            [] { return std::string{"RESCAN"}; });
+        refreshRow.icon = "\xEF\x80\xA1"; // fa-rotate (U+F021)
+        refreshRow.iconColor = IM_COL32(130, 225, 255, 255);
+        refreshRow.useNerdFont = true;
+        page.rows.push_back(std::move(refreshRow));
+    }
+#endif
+
+    if (!m_opticalStatusMessage.empty()) {
+        const std::string msg = m_opticalStatusMessage;
+        const bool isErr = m_opticalStatusIsError;
+        OverlayRow statusRow = OverlayRow::Info(
+            msg, [isErr] { return isErr ? std::string{"NOTICE"} : std::string{"STATUS"}; }, msg);
+        statusRow.icon = isErr ? "\xEF\x81\xB1" : "\xEF\x81\x9A"; // fa-triangle-exclamation / fa-circle-info
+        statusRow.iconColor = isErr ? IM_COL32(255, 175, 65, 255) : IM_COL32(90, 220, 255, 255);
+        statusRow.useNerdFont = true;
+        page.rows.push_back(std::move(statusRow));
+    }
+
     screen.pages.push_back(std::move(page));
     return screen;
 }

@@ -146,7 +146,7 @@ private:
     };
 
     void DrawRow(const DrawContext &ctx, State &state, std::size_t index, Rect rect, bool focused);
-    void HandleInput(State &state);
+    void HandleInput(State &state, std::size_t prevFocusedRow, bool skipWrap);
 
     std::vector<State> m_stack;
     std::vector<OverlayScreen> m_pendingPushes; // Push() calls from inside row callbacks, applied after the frame

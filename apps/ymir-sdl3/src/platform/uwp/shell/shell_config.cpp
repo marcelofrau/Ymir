@@ -14,7 +14,107 @@ namespace {
     constexpr std::string_view kModeShell = "Shell";
     constexpr std::string_view kModeDesktop = "Desktop";
 
+    std::string_view ScalingFilterToString(ScalingFilter filter) {
+        switch (filter) {
+        case ScalingFilter::Sharp: return "Sharp";
+        case ScalingFilter::Nearest: return "Nearest";
+        case ScalingFilter::Bilinear: return "Bilinear";
+        }
+        return "Sharp";
+    }
+
+    ScalingFilter ScalingFilterFromString(std::string_view value) {
+        if (value == "Nearest") {
+            return ScalingFilter::Nearest;
+        }
+        if (value == "Bilinear") {
+            return ScalingFilter::Bilinear;
+        }
+        return ScalingFilter::Sharp;
+    }
+
+    std::string_view CrtModeToString(CrtFilterMode mode) {
+        switch (mode) {
+        case CrtFilterMode::Off: return "Off";
+        case CrtFilterMode::Scanlines: return "Scanlines";
+        case CrtFilterMode::Subtle: return "Subtle";
+        case CrtFilterMode::Classic: return "Classic";
+        case CrtFilterMode::Arcade: return "Arcade";
+        }
+        return "Off";
+    }
+
+    CrtFilterMode CrtModeFromString(std::string_view value) {
+        if (value == "Scanlines") {
+            return CrtFilterMode::Scanlines;
+        }
+        if (value == "Subtle") {
+            return CrtFilterMode::Subtle;
+        }
+        if (value == "Classic") {
+            return CrtFilterMode::Classic;
+        }
+        if (value == "Arcade") {
+            return CrtFilterMode::Arcade;
+        }
+        return CrtFilterMode::Off;
+    }
+
+    std::string_view CrtMaskToString(CrtMaskType mask) {
+        switch (mask) {
+        case CrtMaskType::Off: return "Off";
+        case CrtMaskType::ApertureGrille: return "ApertureGrille";
+        case CrtMaskType::SlotMask: return "SlotMask";
+        }
+        return "Off";
+    }
+
+    CrtMaskType CrtMaskFromString(std::string_view value) {
+        if (value == "ApertureGrille") {
+            return CrtMaskType::ApertureGrille;
+        }
+        if (value == "SlotMask") {
+            return CrtMaskType::SlotMask;
+        }
+        return CrtMaskType::Off;
+    }
+
 } // namespace
+
+void ShellConfig::ApplyCrtPreset(CrtFilterMode preset) {
+    crtMode = preset;
+    switch (preset) {
+    case CrtFilterMode::Off: break;
+    case CrtFilterMode::Scanlines:
+        crtScanlineStrength = 0.50f;
+        crtCurvature = 0.0f;
+        crtMaskType = CrtMaskType::Off;
+        crtMaskStrength = 0.0f;
+        crtVignette = 0.0f;
+        break;
+    case CrtFilterMode::Subtle:
+        crtScanlineStrength = 0.40f;
+        crtCurvature = 0.0f;
+        crtMaskType = CrtMaskType::ApertureGrille;
+        crtMaskStrength = 0.25f;
+        crtVignette = 0.25f;
+        break;
+    case CrtFilterMode::Classic:
+        crtScanlineStrength = 0.55f;
+        crtCurvature = 0.50f;
+        crtMaskType = CrtMaskType::SlotMask;
+        crtMaskStrength = 0.35f;
+        crtVignette = 0.45f;
+        break;
+    case CrtFilterMode::Arcade:
+        crtScanlineStrength = 0.70f;
+        crtCurvature = 0.20f;
+        crtMaskType = CrtMaskType::ApertureGrille;
+        crtMaskStrength = 0.45f;
+        crtVignette = 0.30f;
+        break;
+    }
+}
 
 bool ShellConfig::Load(const std::filesystem::path &path) {
     *this = ShellConfig{};
@@ -61,6 +161,27 @@ bool ShellConfig::Load(const std::filesystem::path &path) {
     if (!data["Shell"]["WizardCompleted"].is_boolean() && !libraryFolders.empty()) {
         wizardCompleted = true;
     }
+    if (auto opt = data["Video"]["ScalingFilter"].value<std::string>()) {
+        scalingFilter = ScalingFilterFromString(*opt);
+    }
+    if (auto opt = data["Video"]["CrtMode"].value<std::string>()) {
+        ApplyCrtPreset(CrtModeFromString(*opt));
+    }
+    if (auto opt = data["Video"]["CrtScanlineStrength"].value<double>()) {
+        crtScanlineStrength = std::clamp(static_cast<float>(*opt), 0.0f, 1.0f);
+    }
+    if (auto opt = data["Video"]["CrtCurvature"].value<double>()) {
+        crtCurvature = std::clamp(static_cast<float>(*opt), 0.0f, 1.0f);
+    }
+    if (auto opt = data["Video"]["CrtMaskType"].value<std::string>()) {
+        crtMaskType = CrtMaskFromString(*opt);
+    }
+    if (auto opt = data["Video"]["CrtMaskStrength"].value<double>()) {
+        crtMaskStrength = std::clamp(static_cast<float>(*opt), 0.0f, 1.0f);
+    }
+    if (auto opt = data["Video"]["CrtVignette"].value<double>()) {
+        crtVignette = std::clamp(static_cast<float>(*opt), 0.0f, 1.0f);
+    }
     return true;
 }
 
@@ -76,13 +197,27 @@ bool ShellConfig::Save(const std::filesystem::path &path) const {
         {"Volume", static_cast<double>(musicVolume)},
         {"ShuffleTracks", musicShuffle},
     };
+    toml::table videoTbl{
+        {"ScalingFilter", std::string{ScalingFilterToString(scalingFilter)}},
+        {"CrtMode", std::string{CrtModeToString(crtMode)}},
+        {"CrtScanlineStrength", static_cast<double>(crtScanlineStrength)},
+        {"CrtCurvature", static_cast<double>(crtCurvature)},
+        {"CrtMaskType", std::string{CrtMaskToString(crtMaskType)}},
+        {"CrtMaskStrength", static_cast<double>(crtMaskStrength)},
+        {"CrtVignette", static_cast<double>(crtVignette)},
+    };
     toml::array folders;
     for (const std::filesystem::path &folder : libraryFolders) {
         const std::u8string text = folder.u8string();
         folders.push_back(std::string{text.begin(), text.end()});
     }
     toml::table libraryTbl{{"Folders", std::move(folders)}};
-    toml::table tbl{{"Shell", std::move(shellTbl)}, {"Music", std::move(musicTbl)}, {"Library", std::move(libraryTbl)}};
+    toml::table tbl{
+        {"Shell", std::move(shellTbl)},
+        {"Music", std::move(musicTbl)},
+        {"Video", std::move(videoTbl)},
+        {"Library", std::move(libraryTbl)},
+    };
 
     std::ofstream out{path, std::ios::binary | std::ios::trunc};
     if (!out) {
