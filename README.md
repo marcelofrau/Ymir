@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/images/ymir-uwp-social-preview.jpg" alt="Ymir UWP port for Xbox Dev Mode and Windows" width="800"/>
+  <img src="https://github.com/user-attachments/assets/83f6ac12-1207-412a-b092-f12dec3484c3" alt="Ymir UWP port for Xbox Dev Mode and Windows" width="800"/>/>
 </p>
 
 <p align="center">
