@@ -30,6 +30,8 @@
 # Visual Studio files
 .vs/
 out/
+# Generated UWP solution shortcut at the repo root (see scripts/uwp/open-vs.ps1)
+/Ymir.slnx
 enc_temp_folder/
 CMakeSettings.json
 

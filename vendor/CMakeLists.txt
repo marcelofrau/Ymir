@@ -87,6 +87,9 @@ if (NOT Ymir_LIBRARY_ONLY)
     if (NOT Ymir_PLATFORM_UWP)
         message(STATUS "==> SDL3")
         add_subdirectory(SDL3 EXCLUDE_FROM_ALL)
+    else ()
+        message(STATUS "==> SDL3 (prebuilt UWP, out/uwp-deps)")
+        find_package(SDL3 CONFIG REQUIRED)
     endif ()
 
     # dear ImGui - https://github.com/ocornut/imgui

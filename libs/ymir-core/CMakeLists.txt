@@ -343,7 +343,10 @@ target_compile_features(ymir-core PUBLIC cxx_std_20)
 
 ## Add OS-specific source files for host CD drive support
 if (Ymir_FF_HOST_CD_DRIVES)
-    if (WIN32)
+    if (Ymir_PLATFORM_UWP)
+        # UWP/Xbox: the drive is reached through Windows.Devices.Custom + IOCTL_SCSI_PASS_THROUGH
+        target_sources(ymir-core PRIVATE src/ymir/media/host_cd_uwp.cpp)
+    elseif (WIN32)
         target_sources(ymir-core PRIVATE src/ymir/media/host_cd_windows.cpp)
     elseif (CMAKE_SYSTEM_NAME STREQUAL "Linux")
         target_sources(ymir-core PRIVATE src/ymir/media/host_cd_linux.cpp)

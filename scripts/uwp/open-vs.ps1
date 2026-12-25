@@ -54,6 +54,19 @@ try {
     if (!$solution) { throw "No Ymir.slnx/Ymir.sln found in $($toolchain.BuildDir)" }
     Write-Host "Solution: $($solution.FullName)" -ForegroundColor Green
 
+    # Root-level shortcut (gitignored): the generated .slnx uses paths relative to the build dir, so a copy at
+    # the repo root gets the build dir prefix on every project path. Only rewrite .vcxproj paths so attributes
+    # like <Build Solution="Debug|*" Project="false"/> stay intact. The .vcxproj files still hold absolute
+    # paths, so neither this file nor the projects can be versioned; this is regenerated on every configure.
+    if ($solution.Extension -eq '.slnx') {
+        $buildRel = [System.IO.Path]::GetRelativePath($YmirRoot, $toolchain.BuildDir).Replace('\', '/').TrimEnd('/')
+        $rootSolution = Join-Path $YmirRoot 'Ymir.slnx'
+        $xml = Get-Content -Raw $solution.FullName
+        $xml = [regex]::Replace($xml, '(Path|Project)="([^"]+\.vcxproj)"', { param($m) "$($m.Groups[1].Value)=`"$buildRel/$($m.Groups[2].Value)`"" })
+        Set-Content -Path $rootSolution -Value $xml -Encoding utf8NoBOM
+        Write-Host "Root shortcut: $rootSolution" -ForegroundColor Green
+    }
+
     if (!$NoOpen) {
         # Prefer the devenv.exe of the selected Visual Studio version; fall back to the file association
         $range = if ($toolchain.VisualStudio -eq '2026') { '[18.0,19.0)' } else { '[17.0,18.0)' }

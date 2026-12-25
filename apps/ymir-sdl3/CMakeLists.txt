@@ -599,7 +599,8 @@ endif ()
 find_package(rtmidi CONFIG REQUIRED)
 if (Ymir_PLATFORM_UWP)
     # UWP/Xbox: SDL3 comes from the prebuilt SDL3-uwp in out/uwp-deps (see scripts/uwp/build-deps.ps1),
-    # not from the vendored SDL3 submodule used by the desktop build.
+    # not from the vendored SDL3 submodule used by the desktop build. Imported targets are
+    # directory-scoped, so this must be called here as well as in vendor/CMakeLists.txt (for ImGui).
     find_package(SDL3 CONFIG REQUIRED)
 endif ()
 find_package(tomlplusplus CONFIG REQUIRED)

@@ -34,7 +34,7 @@
         "Ymir_ENABLE_UPDATE_CHECKS": "OFF",
         "Ymir_ENABLE_DISCORD_RPC": "OFF",
         "Ymir_ENABLE_UPDATE_CHECKER": "OFF",
-        "Ymir_FF_HOST_CD_DRIVES": "OFF"
+        "Ymir_FF_HOST_CD_DRIVES": "ON"
       },
       "vendor": {
         "microsoft.com/VisualStudioSettings/CMake/1.0": {
