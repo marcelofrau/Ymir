@@ -153,6 +153,29 @@ struct Direct3D12GraphicsContext::Impl {
     DescriptorHeapAllocator samplerHeapAlloc;
     D3D12RootSignature rootSignatureFrame;
     D3D12PipelineState pipelineStateFrame;
+#if YMIR_PLATFORM_UWP
+    D3D12RootSignature rootSignatureCrt;
+    D3D12PipelineState pipelineStateCrt;
+    PixelShader crtPixelShader;
+
+    struct CrtShaderConstants {
+        std::array<float, 4> srcRect{};
+        std::array<float, 2> sourceRes{};
+        std::array<float, 2> outputRes{};
+        float scanlineStrength = 0.0f;
+        float curvature = 0.0f;
+        float maskStrength = 0.0f;
+        float maskType = 0.0f;
+        float vignetteStrength = 0.0f;
+        float sharpFilter = 0.0f;
+        float brightnessBoost = 1.0f;
+        float pad0 = 0.0f;
+    };
+    static_assert(sizeof(CrtShaderConstants) == 16 * sizeof(uint32));
+
+    Direct3D12GraphicsContext::DisplayPostProcessParams displayPostProcess{};
+    bool inRenderToTexture = false;
+#endif
     D3D12Fence fenceFrame;
     D3D12Fence fenceOps;
     UINT64 fenceValueOps = 1;
@@ -580,6 +603,25 @@ struct Direct3D12GraphicsContext::Impl {
             rootSignatureFrame->SetName(L"[Ymir-GCtx] Texture operations root signature");
         }
 
+#if YMIR_PLATFORM_UWP
+        // Create root signature for the optional single-pass CRT display pixel shader:
+        // [0] SRV t0, [1] Sampler s0, [2] b0 DrawTextureConstants (VS), [3] b1 CrtShaderConstants (PS).
+        {
+            auto crtRootSigBuilder = rootSignatureCrt.Builder();
+            crtRootSigBuilder.Flags(D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT);
+            crtRootSigBuilder.AddDescriptorTable(D3D12_SHADER_VISIBILITY_PIXEL).AddSRVs(1, 0);
+            crtRootSigBuilder.AddDescriptorTable(D3D12_SHADER_VISIBILITY_PIXEL).AddSamplers(1, 0);
+            crtRootSigBuilder.Add32BitConstants(0, sizeof(DrawTextureConstants) / sizeof(uint32));
+            crtRootSigBuilder.Add32BitConstants(1, sizeof(CrtShaderConstants) / sizeof(uint32), 0u,
+                                                D3D12_SHADER_VISIBILITY_PIXEL);
+            if (HRESULT hr = crtRootSigBuilder.Build(device); FAILED(hr)) {
+                return util::ErrorMessage{
+                    fmt::format("Failed to create CRT display root signature, error code {:X}", (uint32)hr)};
+            }
+            rootSignatureCrt->SetName(L"[Ymir-GCtx] CRT display root signature");
+        }
+#endif
+
         // Create nearest neighbor and linear samplers
         {
             // Allocate descriptors
@@ -644,6 +686,17 @@ struct Direct3D12GraphicsContext::Impl {
             if (auto result = ValidateShader(pixelShader); !result) {
                 return util::ErrorMessage{fmt::format("Pixel shader validation failed: {}", result.Error().message)};
             }
+
+#if YMIR_PLATFORM_UWP
+            auto crtPixelShaderBytecodeResult = loadShader("gctx/crt_ps.cso");
+            if (!crtPixelShaderBytecodeResult) {
+                return util::ErrorMessage{fmt::format("Could not load CRT pixel shader: {}",
+                                                      crtPixelShaderBytecodeResult.Error().message)};
+            }
+            crtPixelShader.format = ShaderBytecodeFormat::DXIL;
+            crtPixelShader.bytecode = crtPixelShaderBytecodeResult.Value();
+            crtPixelShader.entrypoint = "PSMain";
+#endif
         }
 
         // Create the graphics pipeline state object (PSO)
@@ -696,6 +749,18 @@ struct Direct3D12GraphicsContext::Impl {
                     fmt::format("Failed to create graphics pipeline state object, error code {:X}", (uint32)hr)};
             }
             pipelineStateFrame->SetName(L"[Ymir-GCtx] Base graphics pipeline");
+
+#if YMIR_PLATFORM_UWP
+            D3D12_GRAPHICS_PIPELINE_STATE_DESC crtPsoDesc = psoDesc;
+            crtPsoDesc.pRootSignature = rootSignatureCrt.GetPointer();
+            crtPsoDesc.PS = {.pShaderBytecode = crtPixelShader.bytecode.data(),
+                             .BytecodeLength = crtPixelShader.bytecode.size()};
+            if (HRESULT hr = pipelineStateCrt.CreateGraphics(device, crtPsoDesc); FAILED(hr)) {
+                return util::ErrorMessage{
+                    fmt::format("Failed to create CRT graphics pipeline state object, error code {:X}", (uint32)hr)};
+            }
+            pipelineStateCrt->SetName(L"[Ymir-GCtx] CRT display graphics pipeline");
+#endif
         }
 
         // Create the vertex buffer
@@ -839,6 +904,10 @@ struct Direct3D12GraphicsContext::Impl {
         vertexBuffer.Destroy();
         vertexBufferView.BufferLocation = {};
         renderTargetPipelines.clear();
+#if YMIR_PLATFORM_UWP
+        pipelineStateCrt.Destroy();
+        rootSignatureCrt.Destroy();
+#endif
         pipelineStateFrame.Destroy();
         rootSignatureFrame.Destroy();
         cmdListFrame.Destroy();
@@ -1608,7 +1677,13 @@ struct Direct3D12GraphicsContext::Impl {
         drawTextureConstants.renderTargetSize.x = dstTexture->spec.width;
         drawTextureConstants.renderTargetSize.y = dstTexture->spec.height;
 
+#if YMIR_PLATFORM_UWP
+        inRenderToTexture = true;
+#endif
         auto drawResult = DrawTextureRotated(src, srcRect, dstRect, 0, nullptr);
+#if YMIR_PLATFORM_UWP
+        inRenderToTexture = false;
+#endif
 
         // Restore swap chain render target
         cmdListFrame->SetPipelineState(pipelineStateFrame.GetPointer());
@@ -1677,6 +1752,11 @@ struct Direct3D12GraphicsContext::Impl {
 
         // Select sampler based on texture filtering mode
         const DescriptorRange &smpDesc = [&] {
+#if YMIR_PLATFORM_UWP
+            if (!inRenderToTexture && displayPostProcess.overrideSampler) {
+                return displayPostProcess.useNearestSampler ? smpNearest : smpLinear;
+            }
+#endif
             switch (instance->spec.filterMode) {
             case TextureFilterMode::Nearest: return smpNearest;
             case TextureFilterMode::Linear: return smpLinear;
@@ -1707,6 +1787,48 @@ struct Direct3D12GraphicsContext::Impl {
         drawTextureConstants.rotAngle = rotAngle;
 
         // Draw rectangle
+#if YMIR_PLATFORM_UWP
+        if (!inRenderToTexture && displayPostProcess.crtEnabled && pipelineStateCrt.IsValid() &&
+            rootSignatureCrt.IsValid()) {
+            const float scan = std::clamp(displayPostProcess.scanlineStrength, 0.0f, 1.0f);
+            const float curv = std::clamp(displayPostProcess.curvature, 0.0f, 1.0f);
+            const float maskStr = displayPostProcess.maskType > 0 ? std::clamp(displayPostProcess.maskStrength, 0.0f, 1.0f) : 0.0f;
+            const float vig = std::clamp(displayPostProcess.vignetteStrength, 0.0f, 1.0f);
+            const float boost = 1.0f + scan * 0.24f + maskStr * 0.08f;
+
+            CrtShaderConstants crtConsts{
+                .srcRect = {drawTextureConstants.srcRect.x, drawTextureConstants.srcRect.y,
+                            drawTextureConstants.srcRect.z, drawTextureConstants.srcRect.w},
+                .sourceRes = {std::max(1.0f, displayPostProcess.sourceWidth),
+                              std::max(1.0f, displayPostProcess.sourceHeight)},
+                .outputRes = {std::max(1.0f, dstRect.w), std::max(1.0f, dstRect.h)},
+                .scanlineStrength = scan,
+                .curvature = curv,
+                .maskStrength = maskStr,
+                .maskType = static_cast<float>(displayPostProcess.maskType),
+                .vignetteStrength = vig,
+                .sharpFilter = displayPostProcess.sharpFilterInShader ? 1.0f : 0.0f,
+                .brightnessBoost = boost,
+                .pad0 = 0.0f,
+            };
+
+            cmdListFrame->SetPipelineState(pipelineStateCrt.GetPointer());
+            cmdListFrame->SetGraphicsRootSignature(rootSignatureCrt.GetPointer());
+            cmdListFrame->SetGraphicsRootDescriptorTable(0, instance->srvDesc.gpuHandle);
+            cmdListFrame->SetGraphicsRootDescriptorTable(1, smpDesc.gpuHandle);
+            cmdListFrame->SetGraphicsRoot32BitConstants(2, sizeof(drawTextureConstants) / sizeof(uint32),
+                                                        &drawTextureConstants, 0);
+            cmdListFrame->SetGraphicsRoot32BitConstants(3, sizeof(crtConsts) / sizeof(uint32), &crtConsts, 0);
+            cmdListFrame->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+            cmdListFrame->IASetVertexBuffers(0, 1, &vertexBufferView);
+            cmdListFrame->DrawInstanced(4, 1, 0, 0);
+
+            // Restore the standard quad pipeline for any subsequent draws in this frame.
+            cmdListFrame->SetPipelineState(pipelineStateFrame.GetPointer());
+            cmdListFrame->SetGraphicsRootSignature(rootSignatureFrame.GetPointer());
+            return {};
+        }
+#endif
         cmdListFrame->SetGraphicsRootDescriptorTable(0, instance->srvDesc.gpuHandle);
         cmdListFrame->SetGraphicsRootDescriptorTable(1, smpDesc.gpuHandle);
         cmdListFrame->SetGraphicsRoot32BitConstants(2, sizeof(drawTextureConstants) / sizeof(uint32),
@@ -2227,5 +2349,11 @@ ID3D12Resource *Direct3D12GraphicsContext::GetNextDisplayOutputTexture(ID3D12Fen
                                                                        uint32 width, uint32 height) {
     return m_impl->GetNextDisplayOutputTexture(fence, fenceValue, width, height);
 }
+
+#if YMIR_PLATFORM_UWP
+void Direct3D12GraphicsContext::SetDisplayPostProcess(const DisplayPostProcessParams &params) {
+    m_impl->displayPostProcess = params;
+}
+#endif
 
 } // namespace app::gfx

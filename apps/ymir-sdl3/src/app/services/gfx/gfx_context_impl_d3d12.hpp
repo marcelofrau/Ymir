@@ -75,6 +75,26 @@ public:
     /// @return a pointer to the next free display output frame, or `nullptr` if no frame is available
     ID3D12Resource *GetNextDisplayOutputTexture(ID3D12Fence *fence, uint64 fenceValue, uint32 width, uint32 height);
 
+#if YMIR_PLATFORM_UWP
+    /// @brief Per-frame display filter and CRT post-process settings applied only on the final backbuffer blit.
+    struct DisplayPostProcessParams {
+        bool overrideSampler = false;
+        bool useNearestSampler = false;
+        bool crtEnabled = false;
+        bool sharpFilterInShader = false;
+        float sourceWidth = 320.0f;
+        float sourceHeight = 224.0f;
+        float scanlineStrength = 0.0f;
+        float curvature = 0.0f;
+        float maskStrength = 0.0f;
+        int maskType = 0; // 0 = Off, 1 = Aperture Grille, 2 = Slot Mask
+        float vignetteStrength = 0.0f;
+    };
+
+    /// @brief Configures the sampler override and optional single-pass CRT shader for the final display blit.
+    void SetDisplayPostProcess(const DisplayPostProcessParams &params);
+#endif
+
 private:
     std::unique_ptr<Impl> m_impl;
 

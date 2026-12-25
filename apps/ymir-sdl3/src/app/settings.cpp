@@ -1045,9 +1045,9 @@ void Settings::ResetToDefaults() {
     gui.showGameNameOnTitleBar = true;
     gui.showPerformanceOnTitleBar = true;
 #if YMIR_PLATFORM_UWP
-    // On Xbox there is no window title bar, so enable the on-screen FPS counter by default
-    // and place it on the top-left so it does not collide with the gamepad focus indicator on the top-right.
-    gui.showFrameRateOSD = true;
+    // Keep the on-screen FPS counter off by default on Xbox; when the user enables it in Settings > VIDEO,
+    // place it on the top-left so it does not collide with the gamepad focus indicator on the top-right.
+    gui.showFrameRateOSD = false;
     gui.frameRateOSDPosition = GUI::FrameRateOSDPosition::TopLeft;
 #else
     gui.showFrameRateOSD = false;

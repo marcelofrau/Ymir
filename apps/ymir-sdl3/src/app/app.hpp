@@ -22,6 +22,7 @@
 #include "services/window_manager_service.hpp"
 
 #if YMIR_PLATFORM_UWP
+    #include <platform/uwp/rest_probe.hpp>
     #include <platform/uwp/shell/shell.hpp>
 #endif
 
@@ -68,6 +69,9 @@ private:
     /// @brief The gamepad-first Xbox interface. While it is active it replaces the desktop interface and decides
     /// the gamepad routing; the desktop interface stays available as an advanced mode.
     platform::uwp::shell::Shell m_shell{m_context};
+
+    /// @brief Embedded HTTP/1.1 REST diagnostic probe server (port 8765) for live perf/CD/catalog telemetry.
+    platform::uwp::RestProbeServer m_restProbe;
 
     /// @brief True when the gamepad drives the ImGui layer instead of the emulated Saturn.
     ///

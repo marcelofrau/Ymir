@@ -126,6 +126,7 @@
 #include <util/std_lib.hpp>
 
 #if YMIR_PLATFORM_UWP
+    #include <app/services/gfx/gfx_context_impl_d3d12.hpp>
     #include <platform/uwp/stall_watchdog.hpp>
     #include <platform/uwp/uwp_platform.hpp>
 #endif
@@ -826,8 +827,12 @@ void App::RunEmulator() {
     // route the gamepad to the GUI. See the gamepad routing in the event loop below.
     // NoMouseCursorChange is set because Xbox CoreWindow has no system cursor resources (SDL_SetCursor
     // throws a WinRT COMException every frame otherwise); ImGui draws the virtual cursor in software.
+    // ConfigNavCursorVisibleAlways keeps ImGui's nav cursor logically visible even after programmatic
+    // SetKeyboardFocusHere() calls (which set ImGuiNavMoveFlags_NoSetNavCursorVisible), so pressing A
+    // on the newly focused item works on the very first press. The shell hides the visual box itself.
     io.ConfigFlags &= ~ImGuiConfigFlags_NavEnableKeyboard;
     io.ConfigFlags |= ImGuiConfigFlags_NoMouseCursorChange;
+    io.ConfigNavCursorVisibleAlways = true;
 #endif
     // io.ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad;  // Enable Gamepad Controls
     io.ConfigFlags |= ImGuiConfigFlags_DockingEnable; // Enable Docking
@@ -1168,7 +1173,17 @@ void App::RunEmulator() {
         const double dispScaleX = (double)targetWidth / dispWidth;
         const double dispScaleY = (double)targetHeight / dispHeight;
         const double dispScale = std::min(dispScaleX, dispScaleY);
-        const uint32 scale = std::max(1.0, ceil(dispScale));
+        uint32 scale = std::max(1.0, ceil(dispScale));
+#if YMIR_PLATFORM_UWP
+        // When using pure Nearest, true Bilinear, or the single-pass CRT shader, render the intermediate display
+        // texture at native 1x resolution so the final blit samples true native Saturn texels directly (and avoids
+        // filling a 5x intermediate render target on Xbox).
+        const auto &shellVideoCfg = m_shell.GetConfig();
+        if (shellVideoCfg.scalingFilter != platform::uwp::shell::ScalingFilter::Sharp ||
+            shellVideoCfg.crtMode != platform::uwp::shell::CrtFilterMode::Off) {
+            scale = 1u;
+        }
+#endif
 
         assert(m_graphicsService.IsTextureHandleValid(dispTexture));
         assert(m_graphicsService.IsTextureHandleValid(swFbTexture));
@@ -1256,6 +1271,45 @@ void App::RunEmulator() {
 
 #if YMIR_PLATFORM_UWP
     m_shell.Init();
+    m_restProbe.SetCallbacks(
+        [this]() {
+            platform::uwp::HealthSnapshot snap{};
+            snap.uiMode = m_shell.IsActive() ? "shell" : "desktop";
+            snap.screen = m_shell.GetScreenName();
+            snap.paused = m_context.paused;
+            const auto toUtf8 = [](const std::filesystem::path &p) {
+                const std::u8string u = p.u8string();
+                return std::string{u.begin(), u.end()};
+            };
+            snap.activeBios = m_context.iplRomPath.empty() ? std::string{} : toUtf8(m_context.iplRomPath.filename());
+            snap.profilePath = toUtf8(m_context.profile.GetPath(ProfilePath::Root));
+            if (!m_context.state.loadedDiscDrivePath.empty()) {
+                snap.discSource = "optical";
+                snap.discPath = toUtf8(m_context.state.loadedDiscDrivePath);
+            } else if (!m_context.state.loadedDiscImagePath.empty()) {
+                snap.discSource = "image";
+                snap.discPath = toUtf8(m_context.state.loadedDiscImagePath);
+            } else {
+                snap.discSource = "none";
+            }
+            if (m_context.locks.disc.try_lock()) {
+                const auto &header = m_context.saturn.GetDiscHeader();
+                if (!header.gameTitle.empty()) {
+                    snap.discTitle = util::TranslateSaturnString(header.gameTitle);
+                }
+                m_context.locks.disc.unlock();
+            }
+            return snap;
+        },
+        [this]() { return m_shell.GetCatalogDiagnosticsJson(); },
+        [this](bool forceCovers, bool rescanLibrary) {
+            return m_shell.RefreshCatalogFromProbe(forceCovers, rescanLibrary);
+        },
+        [this]() { return m_shell.RunCatalogProbeJson(); },
+        [this](const std::string &action, int index) { return m_shell.EnqueueRemoteControl(action, index); });
+    m_restProbe.Start(8765);
+    m_shell.SetRestProbeEndpoint(m_restProbe.DisplayEndpoint());
+    util::ScopeGuard sgRestProbe{[this] { m_restProbe.Stop(); }};
 #endif
 
     // ---------------------------------
@@ -2467,12 +2521,17 @@ void App::RunEmulator() {
 #if YMIR_PLATFORM_UWP
         static double uwpMaxFrameMs = 0.0;
         static uint32 uwpStutterCount = 0;
+        static uint64 uwpTotalStutters = 0;
+        static uint64 uwpTotalAudioUnderruns = 0;
+        static uint64 uwpTotalAudioOverruns = 0;
         const double uwpFrameMs = std::chrono::duration<double, std::milli>(timeDelta).count();
+        m_restProbe.RecordFrameTimeMs(uwpFrameMs);
         if (uwpFrameMs > uwpMaxFrameMs) {
             uwpMaxFrameMs = uwpFrameMs;
         }
         if (uwpFrameMs > 22.0) {
             ++uwpStutterCount;
+            ++uwpTotalStutters;
         }
 #endif
 
@@ -2551,24 +2610,80 @@ void App::RunEmulator() {
                 screen.VDP1DrawCalls = 0;
                 t = now;
 #if YMIR_PLATFORM_UWP
-                static uint32 perfLogTick = 0;
-                if (++perfLogTick >= 5) {
-                    perfLogTick = 0;
+                {
                     const double frameIntervalSec = screen.frameInterval.count() * 0.000000001;
                     const double currSpeed = screen.lastVDP2Frames * frameIntervalSec * 100.0;
                     const uint32 audioCount = m_context.audioSystem.GetBufferCount();
                     const uint32 audioCap = m_context.audioSystem.GetBufferCapacity();
                     const uint32 audioUnderruns = m_context.audioSystem.TakeUnderrunCount();
                     const uint32 audioOverruns = m_context.audioSystem.TakeOverrunCount();
-                    platform::uwp::Trace(fmt::format(
-                        "[Ymir perf] speed={:.1f}% vdp2={}fps vdp1={}fps({} draws) gui={:.1f}fps maxFrame={:.1f}ms stutters={} res={}x{} vsync={} hwVDP={} audio={}/{} ({:.0f}% u={} o={})\n",
-                        currSpeed, screen.lastVDP2Frames, screen.lastVDP1Frames, screen.lastVDP1DrawCalls,
-                        io.Framerate, uwpMaxFrameMs, uwpStutterCount, screen.width, screen.height,
-                        screen.videoSync ? "on" : "off",
-                        settings.video.useHardwareAcceleration.Get() ? "on" : "off", audioCount, audioCap,
-                        audioCap > 0 ? (100.0 * audioCount / audioCap) : 0.0, audioUnderruns, audioOverruns));
-                    uwpMaxFrameMs = 0.0;
-                    uwpStutterCount = 0;
+                    uwpTotalAudioUnderruns += audioUnderruns;
+                    uwpTotalAudioOverruns += audioOverruns;
+
+                    const auto cddaDiag = m_context.saturn.instance->SCSP.GetCDDADiagnostics();
+                    m_restProbe.UpdatePerf(platform::uwp::PerfSnapshot{
+                        .speedPercent = currSpeed,
+                        .targetSpeedPercent = m_context.emuSpeed.limitSpeed
+                                                  ? (m_context.emuSpeed.GetCurrentSpeedFactor() * 100.0)
+                                                  : 0.0,
+                        .targetFrameMs = frameIntervalSec * 1000.0,
+                        .dupGuiFrames = static_cast<double>(screen.dupGUIFrames),
+                        .vdp2Fps = static_cast<uint32_t>(screen.lastVDP2Frames),
+                        .vdp1Fps = static_cast<uint32_t>(screen.lastVDP1Frames),
+                        .vdp1DrawCalls = static_cast<uint32_t>(screen.lastVDP1DrawCalls),
+                        .guiFps = io.Framerate,
+                        .width = static_cast<uint32>(screen.width),
+                        .height = static_cast<uint32>(screen.height),
+                        .vsync = screen.videoSync,
+                        .videoSync = screen.videoSync,
+                        .hwVdp = settings.video.useHardwareAcceleration.Get(),
+                        .paused = m_context.paused,
+                        .audioSampleRate = 44100,
+                        .audioBufferCount = audioCount,
+                        .audioBufferCapacity = audioCap,
+                        .audioMuted = settings.audio.mute.Get(),
+                        .audioSilent = m_context.paused,
+                        .audioWindowUnderruns = audioUnderruns,
+                        .audioWindowOverruns = audioOverruns,
+                        .totalAudioUnderruns = uwpTotalAudioUnderruns,
+                        .totalAudioOverruns = uwpTotalAudioOverruns,
+                        .audioPlaybackRate = m_context.audioSystem.GetPlaybackRate(),
+                        .totalStutters = uwpTotalStutters,
+                        .cddaSectorsReceived = cddaDiag.sectorsReceived,
+                        .cddaNonZeroSectors = cddaDiag.nonZeroSectors,
+                        .cddaPeakInput16 = cddaDiag.peakInput16,
+                        .cddaSamplesConsumed = cddaDiag.samplesConsumed,
+                        .cddaUnderruns = cddaDiag.underruns,
+                        .cddaPeakExts16 = cddaDiag.peakExts16,
+                        .cddaSlot16Level = cddaDiag.slot16Level,
+                        .cddaSlot16Pan = cddaDiag.slot16Pan,
+                        .cddaSlot17Level = cddaDiag.slot17Level,
+                        .cddaSlot17Pan = cddaDiag.slot17Pan,
+                        .scspMasterVolume = cddaDiag.masterVolume,
+                        .cddaReady = cddaDiag.cddaReady,
+                        .scspThreaded = cddaDiag.threadedSCSP,
+                    });
+
+                    static uint32 perfLogTick = 0;
+                    static uint32 perfWindowUnderruns = 0;
+                    static uint32 perfWindowOverruns = 0;
+                    perfWindowUnderruns += audioUnderruns;
+                    perfWindowOverruns += audioOverruns;
+                    if (++perfLogTick >= 5) {
+                        perfLogTick = 0;
+                        platform::uwp::Trace(fmt::format(
+                            "[Ymir perf] speed={:.1f}% vdp2={}fps vdp1={}fps({} draws) gui={:.1f}fps maxFrame={:.1f}ms stutters={} res={}x{} vsync={} hwVDP={} audio={}/{} ({:.0f}% u={} o={})\n",
+                            currSpeed, screen.lastVDP2Frames, screen.lastVDP1Frames, screen.lastVDP1DrawCalls,
+                            io.Framerate, uwpMaxFrameMs, uwpStutterCount, screen.width, screen.height,
+                            screen.videoSync ? "on" : "off",
+                            settings.video.useHardwareAcceleration.Get() ? "on" : "off", audioCount, audioCap,
+                            audioCap > 0 ? (100.0 * audioCount / audioCap) : 0.0, perfWindowUnderruns,
+                            perfWindowOverruns));
+                        uwpMaxFrameMs = 0.0;
+                        uwpStutterCount = 0;
+                        perfWindowUnderruns = 0;
+                        perfWindowOverruns = 0;
+                    }
                 }
 #endif
             }
@@ -3945,7 +4060,40 @@ void App::RunEmulator() {
                                .y = floorf(slackY * 0.5f + menuBarHeight),
                                .w = (float)scaledWidth,
                                .h = (float)scaledHeight};
+#if YMIR_PLATFORM_UWP
+            auto *d3d12Ctx = m_graphicsService.GetGraphicsContext().As<gfx::Direct3D12GraphicsContext>();
+            if (d3d12Ctx != nullptr) {
+                using platform::uwp::shell::CrtFilterMode;
+                using platform::uwp::shell::CrtMaskType;
+                using platform::uwp::shell::ScalingFilter;
+                const auto &shellCfg = m_shell.GetConfig();
+                const bool crtOn = shellCfg.crtMode != CrtFilterMode::Off;
+                const bool useNearest = shellCfg.scalingFilter == ScalingFilter::Nearest;
+                const bool sharpInShader = crtOn && shellCfg.scalingFilter == ScalingFilter::Sharp;
+                const int maskType = shellCfg.crtMaskType == CrtMaskType::ApertureGrille ? 1
+                                     : shellCfg.crtMaskType == CrtMaskType::SlotMask     ? 2
+                                                                                         : 0;
+                d3d12Ctx->SetDisplayPostProcess(gfx::Direct3D12GraphicsContext::DisplayPostProcessParams{
+                    .overrideSampler = (shellCfg.scalingFilter != ScalingFilter::Sharp) || crtOn,
+                    .useNearestSampler = useNearest,
+                    .crtEnabled = crtOn,
+                    .sharpFilterInShader = sharpInShader,
+                    .sourceWidth = static_cast<float>(screen.width),
+                    .sourceHeight = static_cast<float>(screen.height),
+                    .scanlineStrength = shellCfg.crtScanlineStrength,
+                    .curvature = shellCfg.crtCurvature,
+                    .maskStrength = shellCfg.crtMaskStrength,
+                    .maskType = maskType,
+                    .vignetteStrength = shellCfg.crtVignette,
+                });
+            }
+#endif
             m_graphicsService.DrawTextureRotated(dispTexture, srcRect, dstRect, rotAngle);
+#if YMIR_PLATFORM_UWP
+            if (d3d12Ctx != nullptr) {
+                d3d12Ctx->SetDisplayPostProcess({});
+            }
+#endif
 
             screen.scale = scale;
             screen.dCenterX = dstRect.x + dstRect.w * 0.5f;
@@ -3964,7 +4112,14 @@ void App::RunEmulator() {
 
         {
             YMIR_UI_PHASE("present (swap chain present, frame fence wait, begin next frame)");
+#if YMIR_PLATFORM_UWP
+            const auto uwpPresentStart = clk::now();
+#endif
             auto presentResult = m_graphicsService.Present();
+#if YMIR_PLATFORM_UWP
+            m_restProbe.RecordPresentTimeMs(
+                std::chrono::duration<double, std::milli>(clk::now() - uwpPresentStart).count());
+#endif
             if (!presentResult) {
                 // Revert to sane settings right now, just to be safe
                 settings.video.graphicsBackend = gfx::Backend::SDLRenderer;
@@ -4115,10 +4270,6 @@ void App::EmulatorThread() {
                 auto &path = std::get<std::filesystem::path>(evt.value);
                 // LoadDiscImage locks the disc mutex
                 if (m_discService.LoadDiscImage(path, true)) {
-#if YMIR_PLATFORM_UWP
-                    m_gamepadGuiFocus = false;
-                    m_shell.OnDiscLoaded();
-#endif
                     m_saveStateService.LoadSaveStates();
                     m_saveStateService.LoadDebuggerState();
                     auto iplLoadResult = m_romService.LoadIPLROM();
@@ -4126,12 +4277,116 @@ void App::EmulatorThread() {
                         m_windowManagerService.OpenSimpleErrorModal(
                             fmt::format("Could not load IPL ROM: {}", iplLoadResult.errorMessage));
                     }
+#if YMIR_PLATFORM_UWP
+                    // When launching a disc from the Xbox shell, ensure the tray is closed and hard-reset the
+                    // Saturn after region detection and IPL ROM loading so switching games or regions (e.g. US -> JP)
+                    // always boots cleanly instead of staying in the previous game or BIOS state.
+                    if (m_shell.IsActive()) {
+                        if (m_context.saturn.instance->IsTrayOpen()) {
+                            m_context.saturn.instance->CloseTray();
+                        }
+                        m_context.saturn.instance->Reset(true);
+                        if (m_context.paused) {
+                            m_context.EnqueueEvent(events::emu::SetPaused(false));
+                        }
+                    }
+                    m_gamepadGuiFocus = false;
+                    m_shell.OnDiscLoaded();
+#endif
                 }
+#if YMIR_PLATFORM_UWP
+                else {
+                    const std::u8string u8Name = path.filename().u8string();
+                    m_shell.OnDiscLoadFailed(std::string{u8Name.begin(), u8Name.end()});
+                }
+#endif
                 break;
             }
             case OpenHostDevice: //
             {
                 auto &path = std::get<std::string>(evt.value);
+#if YMIR_PLATFORM_UWP
+                using HostDriveStatus = platform::uwp::shell::Shell::HostDriveStatus;
+                bool opened = false;
+                ymir::media::DriveState driveState = ymir::media::DriveState::Unknown;
+                std::string discTitle;
+                {
+                    std::unique_lock lock{m_context.locks.disc};
+                    opened = m_context.saturn.instance->OpenHostCDDrive(path);
+                    if (opened) {
+                        const auto &cdif = m_context.saturn.instance->GetCDInterface();
+                        driveState = cdif.GetDriveState();
+                        if (driveState != ymir::media::DriveState::MediaPresent) {
+                            // Do not leave the Saturn attached to an empty/open drive; report the exact state back
+                            // to the Xbox shell so the user sees a clear prompt to insert a disc.
+                            m_context.saturn.instance->EjectDisc();
+                            m_context.state.loadedDiscDrivePath.clear();
+                        } else {
+                            if (m_context.saturn.GetConfiguration().system.autodetectRegion) {
+                                settings.system.videoStandard =
+                                    m_context.saturn.GetConfiguration().system.videoStandard.Get();
+                                settings.MakeDirty();
+                            }
+                            const auto &header = cdif.GetDiscHeader();
+                            if (!header.gameTitle.empty()) {
+                                discTitle = util::TranslateSaturnString(header.gameTitle);
+                            }
+                        }
+                    }
+                }
+
+                if (!opened) {
+                    const std::string msg =
+                        "Could not open the optical drive. Make sure a disc drive is available and try again.";
+                    m_context.DisplayMessage("Could not open optical drive");
+                    m_shell.OnHostDriveResult(HostDriveStatus::OpenFailed, msg);
+                } else if (driveState == ymir::media::DriveState::TrayOpen) {
+                    const std::string msg =
+                        "The optical drive tray is open. Insert a Sega Saturn disc, close the tray, and try again.";
+                    m_context.DisplayMessage("Optical drive tray is open");
+                    m_shell.OnHostDriveResult(HostDriveStatus::TrayOpen, msg);
+                } else if (driveState != ymir::media::DriveState::MediaPresent) {
+                    const std::string msg =
+                        "No disc detected in the optical drive. Insert a Sega Saturn CD, wait a moment for spin-up, "
+                        "and try again.";
+                    m_context.DisplayMessage("No disc in optical drive");
+                    m_shell.OnHostDriveResult(HostDriveStatus::NoDisc, msg);
+                } else {
+                    if (settings.system.internalBackupRAMPerGame) {
+                        m_context.EnqueueEvent(events::emu::LoadInternalBackupMemory());
+                    }
+                    m_context.state.loadedDiscImagePath.clear();
+                    m_context.state.loadedDiscDrivePath = path;
+                    if (settings.cartridge.autoLoadGameCarts) {
+                        m_romService.LoadRecommendedCartridge();
+                    } else {
+                        m_context.EnqueueEvent(events::emu::InsertCartridgeFromSettings());
+                    }
+                    m_context.rewindBuffer.Reset();
+                    m_saveStateService.LoadSaveStates();
+                    m_saveStateService.LoadDebuggerState();
+
+                    auto iplLoadResult = m_romService.LoadIPLROM();
+                    if (!iplLoadResult.succeeded) {
+                        m_windowManagerService.OpenSimpleErrorModal(
+                            fmt::format("Could not load IPL ROM: {}", iplLoadResult.errorMessage));
+                    }
+
+                    // Close the virtual tray (if open) and hard-reset so the Saturn boots straight off the physical CD.
+                    if (m_context.saturn.instance->IsTrayOpen()) {
+                        m_context.saturn.instance->CloseTray();
+                    }
+                    m_context.saturn.instance->Reset(true);
+                    if (m_context.paused) {
+                        m_context.EnqueueEvent(events::emu::SetPaused(false));
+                    }
+                    m_gamepadGuiFocus = false;
+                    m_shell.OnHostDriveResult(HostDriveStatus::Booted, discTitle);
+                    m_context.DisplayMessage(discTitle.empty()
+                                                 ? std::string{"Booting CD from optical drive"}
+                                                 : fmt::format("Booting {} from optical drive", discTitle));
+                }
+#else
                 // LoadDiscImage locks the disc mutex
                 if (m_context.saturn.instance->OpenHostCDDrive(path)) {
                     m_saveStateService.LoadSaveStates();
@@ -4145,6 +4400,7 @@ void App::EmulatorThread() {
                     }
                     m_context.DisplayMessage(fmt::format("Drive {} opened", path));
                 }
+#endif
                 break;
             }
             case EjectDisc: //
@@ -4217,7 +4473,14 @@ void App::EmulatorThread() {
             }
 
             if (doRunFrame) [[likely]] {
+#if YMIR_PLATFORM_UWP
+                const auto uwpEmuStart = std::chrono::steady_clock::now();
                 m_context.saturn.instance->RunFrame();
+                m_restProbe.RecordEmuFrameTimeMs(
+                    std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - uwpEmuStart).count());
+#else
+                m_context.saturn.instance->RunFrame();
+#endif
             }
 
             if (rewindEnabled && !m_context.rewinding) {

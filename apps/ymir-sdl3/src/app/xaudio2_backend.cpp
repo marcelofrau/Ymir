@@ -13,6 +13,7 @@
 
 #include <xaudio2.h>
 
+#include <cmath>
 #include <cstring>
 
 namespace app {
@@ -110,6 +111,7 @@ bool XAudio2Backend::Init(int sampleRate, int channels, uint32 bufferSize, Reque
 
     m_inFlight.fill(false);
     m_nextBuffer = 0;
+    m_appliedRate = 1.0f;
     for (size_t i = 0; i < kBufferCount; ++i) {
         m_contexts[i] = {this, i};
     }
@@ -122,6 +124,7 @@ void XAudio2Backend::Deinit() {
     std::lock_guard lock(m_mutex);
     ReleaseLocked();
     m_onRequest = nullptr;
+    m_onRate = nullptr;
     m_userdata = nullptr;
 }
 
@@ -162,7 +165,10 @@ bool XAudio2Backend::Start() {
     }
 
     m_running.store(true, std::memory_order_relaxed);
-    platform::uwp::Trace("[Ymir audio] XAudio2 playback started");
+    // Avoid spamming the diagnostic log when the Xbox shell SFX player restarts on every button press.
+    if (m_onRate != nullptr) {
+        platform::uwp::Trace("[Ymir audio] XAudio2 playback started");
+    }
     return true;
 }
 
@@ -176,6 +182,7 @@ bool XAudio2Backend::Stop() {
     m_running.store(false, std::memory_order_relaxed);
     m_inFlight.fill(false);
     m_nextBuffer = 0;
+    m_appliedRate = 1.0f;
     return true;
 }
 
@@ -235,6 +242,16 @@ void XAudio2Backend::RefillLocked() {
     const int written = m_onRequest(m_userdata, m_buffers[slot].data(), static_cast<int>(kFramesPerBuffer));
     if (written <= 0) {
         return;
+    }
+
+    // Apply smooth hardware-resampled Dynamic Rate Control when the caller registered a rate callback.
+    if (m_onRate != nullptr && m_userdata != nullptr) {
+        const float desiredRate = m_onRate(m_userdata);
+        if (std::fabs(desiredRate - m_appliedRate) > 0.0002f) {
+            if (SUCCEEDED(m_sourceVoice->SetFrequencyRatio(desiredRate))) {
+                m_appliedRate = desiredRate;
+            }
+        }
     }
 
     // Silence the tail of a short read so the voice still receives a full buffer.

@@ -8,6 +8,9 @@
 
 #include <SDL3/SDL_audio.h>
 
+#if YMIR_PLATFORM_UWP
+    #include <algorithm>
+#endif
 #include <array>
 #include <atomic>
 #include <memory>
@@ -36,8 +39,17 @@ public:
 
     void Snapshot(std::span<Sample, 2048> out) const {
         const uint32 readPos = m_readPos.load(std::memory_order_relaxed);
+#if YMIR_PLATFORM_UWP
+        const size_t cap = m_buffer.size();
+        const size_t first = std::min<size_t>(out.size(), cap - readPos);
+        std::copy(m_buffer.begin() + readPos, m_buffer.begin() + readPos + first, out.begin());
+        if (first < out.size()) {
+            std::copy(m_buffer.begin(), m_buffer.begin() + (out.size() - first), out.begin() + first);
+        }
+#else
         std::copy(m_buffer.begin() + readPos, m_buffer.end(), out.begin());
         std::copy(m_buffer.begin(), m_buffer.begin() + readPos, out.begin() + out.size() - readPos);
+#endif
     }
 
     void SetGain(float gain) {
@@ -72,6 +84,9 @@ public:
     void SetSilent(bool silent) {
         m_silent = silent;
         if (silent) {
+#if YMIR_PLATFORM_UWP
+            m_resetRequested.store(true, std::memory_order_release);
+#endif
             m_bufferNotFullEvent.Set();
         }
     }
@@ -100,6 +115,9 @@ public:
     uint32 TakeOverrunCount() {
         return m_overruns.exchange(0, std::memory_order_relaxed);
     }
+    float GetPlaybackRate() const {
+        return m_rateRatio.load(std::memory_order_relaxed);
+    }
 #endif
 
 private:
@@ -108,7 +126,13 @@ private:
     int m_sampleRate = 44100;
     int m_channels = 2;
 
+#if YMIR_PLATFORM_UWP
+    // 4096 stereo frames (~93 ms at 44.1 kHz) gives generous headroom against transient Xbox frame/IO spikes while
+    // XAudio2 dynamic rate control keeps steady-state fill centered around ~1536 frames (~35 ms).
+    std::array<Sample, 4096> m_buffer{};
+#else
     std::array<Sample, 2048> m_buffer{};
+#endif
     std::atomic_uint32_t m_readPos = 0;
     std::atomic_uint32_t m_writePos = 0;
     util::Event m_bufferNotFullEvent{true};
@@ -118,6 +142,10 @@ private:
 #if YMIR_PLATFORM_UWP
     std::atomic_uint32_t m_underruns = 0;
     std::atomic_uint32_t m_overruns = 0;
+    std::atomic_bool m_resetRequested{true};
+    std::atomic<float> m_rateRatio{1.0f};
+    Sample m_lastSample{0, 0};
+    bool m_priming = true;
 #endif
 
     float m_gain = 0.8f;

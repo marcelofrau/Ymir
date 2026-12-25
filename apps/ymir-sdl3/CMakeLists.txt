@@ -426,6 +426,8 @@ add_executable(ymir::ymir-sdl3 ALIAS ymir-sdl3)
 ## Add UWP platform integration
 if (Ymir_PLATFORM_UWP)
     target_sources(ymir-sdl3 PRIVATE
+        src/platform/uwp/rest_probe.cpp
+        src/platform/uwp/rest_probe.hpp
         src/platform/uwp/uwp_platform.cpp
         src/platform/uwp/uwp_platform.hpp
         src/platform/uwp/stall_watchdog.cpp
@@ -531,6 +533,11 @@ set(VERTEX_SHADER_SOURCES
 set(PIXEL_SHADER_SOURCES
     res/shaders/gctx/quad_ps.hlsl
 )
+if (Ymir_PLATFORM_UWP)
+    list(APPEND PIXEL_SHADER_SOURCES
+        res/shaders/gctx/crt_ps.hlsl
+    )
+endif ()
 
 set(COMPILED_SHADERS "")
 foreach (SHADER_SRC ${VERTEX_SHADER_SOURCES})
@@ -649,6 +656,7 @@ if (Ymir_PLATFORM_UWP)
     # inside SDL_OpenAudioDeviceStream(). XAudio2 has no such activation step.
     target_link_libraries(ymir-sdl3 PRIVATE
         xaudio2
+        ws2_32
     )
     # The art assets of the Xbox shell (src/platform/uwp/shell), embedded by uwp/ShellAssets.cmake
     target_link_libraries(ymir-sdl3 PRIVATE

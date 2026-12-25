@@ -46,10 +46,18 @@ public:
     void SetGain(float gain) override;
     void SetMute(bool mute) override;
 
+    /// @brief Optional callback returning the desired playback frequency ratio for Dynamic Rate Control.
+    /// Safe to leave unset (e.g. for background music playback), in which case ratio stays 1.0.
+    using RateCallback = float (*)(void *userdata);
+    void SetRateCallback(RateCallback cb) noexcept {
+        m_onRate = cb;
+    }
+
 private:
-    /// @brief Frames accumulated per submitted buffer. 512 frames at 44.1 kHz is about 11.6 ms of audio,
-    /// matching the desktop SDL backend buffer size (512) for low audio/video sync latency.
-    static constexpr size_t kFramesPerBuffer = 512;
+    /// @brief Frames accumulated per submitted buffer. 256 frames at 44.1 kHz is ~5.8 ms of audio, giving tighter
+    /// dynamic rate control feedback and lower total latency while 4 queued buffers (~23 ms) plus the ring buffer
+    /// absorb scheduling jitter smoothly.
+    static constexpr size_t kFramesPerBuffer = 256;
 
     /// @brief Buffers the source voice cycles through. Enough to absorb scheduling jitter without adding
     /// noticeable latency.
@@ -82,6 +90,7 @@ private:
     VoiceCallback *m_voiceCallback = nullptr;
 
     RequestCallback m_onRequest = nullptr;
+    RateCallback m_onRate = nullptr;
     void *m_userdata = nullptr;
 
     int m_sampleRate = 44100;
@@ -96,6 +105,7 @@ private:
 
     float m_gain = 0.8f;
     bool m_mute = false;
+    float m_appliedRate = 1.0f;
 
     mutable std::mutex m_mutex;
 };
