@@ -37,6 +37,12 @@ struct GameEntry {
     std::uint64_t lastWrite = 0; // modification time, to detect changes
 };
 
+/// @brief A disc image skipped during library scanning, with the loader error reason.
+struct SkippedGameEntry {
+    std::string path;
+    std::string reason;
+};
+
 /// @brief Finds the disc images in the library folders and keeps their headers.
 class GameLibrary {
 public:
@@ -74,6 +80,14 @@ public:
     /// @brief Copies the game list, sorted by title.
     [[nodiscard]] std::vector<GameEntry> Games() const;
 
+    /// @brief Copies the list of files skipped during the last scan along with their loader error messages.
+    [[nodiscard]] std::vector<SkippedGameEntry> SkippedFiles() const;
+
+    /// @brief Returns the number of candidate disc image files found during the last scan.
+    [[nodiscard]] std::size_t LastCandidateCount() const {
+        return m_lastCandidateCount;
+    }
+
 private:
     void ScanThread(std::stop_token stopToken, std::vector<std::filesystem::path> folders);
     void SaveCache(const std::vector<GameEntry> &games) const;
@@ -82,9 +96,11 @@ private:
 
     mutable std::mutex m_mutex;
     std::vector<GameEntry> m_games;
+    std::vector<SkippedGameEntry> m_skipped;
 
     std::atomic_bool m_scanning{false};
     std::atomic<std::size_t> m_scanProgress{0};
+    std::atomic<std::size_t> m_lastCandidateCount{0};
     std::atomic<std::uint64_t> m_version{0};
 
     std::jthread m_scanThread;

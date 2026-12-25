@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cctype>
 #include <fstream>
+#include <sstream>
 #include <unordered_map>
 
 namespace platform::uwp::shell {
@@ -77,11 +78,11 @@ GameLibrary::~GameLibrary() {
 }
 
 void GameLibrary::LoadCache() {
-    std::error_code error{};
-    if (!std::filesystem::is_regular_file(m_cachePath, error)) {
+    const std::optional<std::string> raw = fs::ReadWholeFile(m_cachePath, 16ull * 1024 * 1024);
+    if (!raw) {
         return;
     }
-    auto parseResult = toml::parse_file(m_cachePath.native());
+    auto parseResult = toml::parse(*raw);
     if (parseResult.failed()) {
         devlog::warn<grp::shell>("Ignoring an invalid game library cache: {}", parseResult.error().description());
         return;
@@ -134,6 +135,11 @@ std::vector<GameEntry> GameLibrary::Games() const {
     return m_games;
 }
 
+std::vector<SkippedGameEntry> GameLibrary::SkippedFiles() const {
+    std::scoped_lock lock{m_mutex};
+    return m_skipped;
+}
+
 void GameLibrary::ScanThread(std::stop_token stopToken, std::vector<std::filesystem::path> folders) {
     // Known images are reused when their size and modification time did not change
     std::unordered_map<std::string, GameEntry> known;
@@ -145,9 +151,11 @@ void GameLibrary::ScanThread(std::stop_token stopToken, std::vector<std::filesys
     for (const std::filesystem::path &folder : folders) {
         Collect(folder, 0, images, stopToken);
     }
+    m_lastCandidateCount = images.size();
     devlog::info<grp::shell>("Game library: scanning {} disc images in {} folders", images.size(), folders.size());
 
     std::vector<GameEntry> games;
+    std::vector<SkippedGameEntry> skipped;
     for (const fs::DirectoryEntry &image : images) {
         if (stopToken.stop_requested()) {
             m_scanning = false;
@@ -155,19 +163,29 @@ void GameLibrary::ScanThread(std::stop_token stopToken, std::vector<std::filesys
         }
         ++m_scanProgress;
 
-        // Reuse known entry only if it already has the extended header fields populated
+        // Reuse known entry when file size and modification time did not change (even for homebrew/unlicensed discs
+        // whose makerId header field may be empty).
         const std::string key = ToUtf8(image.path);
         if (auto it = known.find(key);
             it != known.end() && it->second.size == image.size && it->second.lastWrite == image.lastWrite &&
-            !it->second.makerId.empty()) {
+            !it->second.title.empty()) {
             games.push_back(it->second);
             continue;
         }
 
         // Only the header is needed; the image is not preloaded and is closed again right away
         ymir::media::Disc disc{};
-        if (!ymir::media::LoadDisc(image.path, disc, false, [](ymir::media::MessageType, std::string) {})) {
-            devlog::debug<grp::shell>("Game library: skipping {}, not a valid disc image", image.path);
+        std::string lastError;
+        const bool loaded = ymir::media::LoadDisc(image.path, disc, false,
+                                                  [&lastError](ymir::media::MessageType type, std::string msg) {
+                                                      if (type == ymir::media::MessageType::Error || lastError.empty()) {
+                                                          lastError = std::move(msg);
+                                                      }
+                                                  });
+        if (!loaded) {
+            devlog::debug<grp::shell>("Game library: skipping {} ({})", image.path, lastError);
+            skipped.push_back(
+                SkippedGameEntry{.path = key, .reason = lastError.empty() ? std::string{"LoadDisc failed"} : lastError});
             continue;
         }
         const ymir::media::SaturnHeader &header = disc.header;
@@ -190,13 +208,24 @@ void GameLibrary::ScanThread(std::stop_token stopToken, std::vector<std::filesys
         games.push_back(std::move(game));
     }
 
-    std::sort(games.begin(), games.end(), [](const GameEntry &a, const GameEntry &b) { return a.title < b.title; });
+    std::sort(games.begin(), games.end(), [](const GameEntry &a, const GameEntry &b) {
+        const std::size_t n = std::min(a.title.size(), b.title.size());
+        for (std::size_t i = 0; i < n; ++i) {
+            const auto ca = static_cast<unsigned char>(std::tolower(static_cast<unsigned char>(a.title[i])));
+            const auto cb = static_cast<unsigned char>(std::tolower(static_cast<unsigned char>(b.title[i])));
+            if (ca != cb) {
+                return ca < cb;
+            }
+        }
+        return a.title.size() < b.title.size();
+    });
     SaveCache(games);
     {
         std::scoped_lock lock{m_mutex};
         m_games = std::move(games);
+        m_skipped = std::move(skipped);
         ++m_version;
-        devlog::info<grp::shell>("Game library: {} games", m_games.size());
+        devlog::info<grp::shell>("Game library: {} games ({} skipped)", m_games.size(), m_skipped.size());
     }
     m_scanning = false;
 }
@@ -220,14 +249,11 @@ void GameLibrary::SaveCache(const std::vector<GameEntry> &games) const {
     }
     toml::table tbl{{"game", std::move(list)}};
 
-    std::error_code error{};
-    std::filesystem::create_directories(m_cachePath.parent_path(), error);
-    std::ofstream out{m_cachePath, std::ios::binary | std::ios::trunc};
-    if (!out) {
+    std::ostringstream oss;
+    oss << tbl;
+    if (!fs::WriteWholeFile(m_cachePath, oss.str())) {
         devlog::warn<grp::shell>("Could not save the game library cache to {}", m_cachePath);
-        return;
     }
-    out << tbl;
 }
 
 } // namespace platform::uwp::shell

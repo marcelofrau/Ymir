@@ -63,6 +63,8 @@
   <Capabilities>
     <!-- No codeGeneration: Ymir's CPU cores are interpreters and never allocate executable memory -->
     <Capability Name="internetClient" />
+    <Capability Name="internetClientServer" />
+    <Capability Name="privateNetworkClientServer" />
     <uap:Capability Name="removableStorage" />
     <rescap:Capability Name="runFullTrust" />
     <rescap:Capability Name="broadFileSystemAccess" />

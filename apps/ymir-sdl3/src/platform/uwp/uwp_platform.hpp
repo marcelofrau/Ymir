@@ -9,8 +9,11 @@ Only compiled when YMIR_PLATFORM_UWP is set. Implemented with C++/WinRT; callers
 
 #include <SDL3/SDL_dialog.h>
 
+#include <cstddef>
 #include <filesystem>
+#include <string>
 #include <string_view>
+#include <vector>
 
 namespace platform::uwp {
 
@@ -67,5 +70,11 @@ void UseFullCoreWindowBounds();
 /// @param[in] allowMany whether multiple files can be selected (open file dialogs only)
 void ShowFileDialog(SDL_FileDialogType type, SDL_DialogFileCallback callback, void *userdata,
                     const SDL_DialogFileFilter *filters, int numFilters, bool allowMany);
+
+/// @brief Returns the most recent lines captured from stdout/stderr and `Trace()` (oldest first).
+std::vector<std::string> GetRecentLogLines(std::size_t maxLines = 200);
+
+/// @brief Returns the console/host's local IPv4 addresses (for displaying the REST diagnostic probe URL).
+std::vector<std::string> GetLocalIPv4Addresses();
 
 } // namespace platform::uwp

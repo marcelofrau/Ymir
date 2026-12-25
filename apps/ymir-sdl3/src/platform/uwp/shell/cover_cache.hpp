@@ -5,9 +5,12 @@
 @brief Cover art and on-demand game metadata for the game grid of the Xbox shell.
 
 Covers are read from `<profile>/covers/`, named after the product number on the disc (for example `MK-81009.png`) or
-after the disc image file (`Sonic Jam.jpg`). When a cover or game synopsis is missing locally, a background worker
-fetches it on demand without any login or API key (Libretro Thumbnails CDN + Wikipedia MediaWiki API) and caches the
-image in `<profile>/covers/` and the synopsis in `<profile>/state/shell_metadata.toml`.
+after the disc image file (`Sonic Jam.jpg`). When a cover or game synopsis is missing locally, background workers
+match the game against a locally cached index of the official Libretro Sega Saturn boxart repository (single CDN
+download per game, ~100% accurate Redump naming) and query Wikipedia with strict title/context validation.
+
+Both local cover decoding/downscaling and remote fetches run off the UI thread so scrolling stays at 60 fps.
+Live diagnostics are exposed for the Xbox REST probe (`/api/catalog`).
 
 Only compiled when YMIR_PLATFORM_UWP is set.
 */
@@ -15,6 +18,10 @@ Only compiled when YMIR_PLATFORM_UWP is set.
 #include <platform/uwp/shell/game_library.hpp>
 #include <platform/uwp/shell/theme.hpp>
 
+#include <nlohmann/json.hpp>
+
+#include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <filesystem>
@@ -34,7 +41,17 @@ class GraphicsService;
 
 namespace platform::uwp::shell {
 
-/// @brief Loads and keeps the cover textures and on-demand descriptions of the game grid.
+/// @brief Rich metadata stored per game in `shell_metadata.toml` and shown in the catalog UI.
+struct GameMetadata {
+    std::string displayTitle;
+    std::string description;
+    std::string coverSource; // "local", "libretro", "wikipedia", "none"
+    std::string matchedName; // Matched Libretro filename or Wikipedia article title
+    double matchScore = 0.0;
+    bool descriptionChecked = false;
+};
+
+/// @brief Loads and keeps the cover textures and on-demand metadata of the game grid.
 class CoverCache {
 public:
     /// @brief Largest cover edge kept in memory, in pixels; bigger images are scaled down.
@@ -42,31 +59,41 @@ public:
 
     /// @brief Creates the cache.
     /// @param[in] folder the folder with the cover images (`<profile>/covers`)
-    /// @param[in] metadataPath where fetched descriptions are cached (`<profile>/state/shell_metadata.toml`)
+    /// @param[in] metadataPath where fetched metadata is cached (`<profile>/state/shell_metadata.toml`)
     explicit CoverCache(std::filesystem::path folder, std::filesystem::path metadataPath = {});
     ~CoverCache();
 
     CoverCache(const CoverCache &) = delete;
     CoverCache &operator=(const CoverCache &) = delete;
 
-    /// @brief Allows a few more covers to be loaded this frame. Call once per frame before drawing the grid.
+    /// @brief Allows a few more decoded covers to be uploaded to D3D12 this frame. Call once per frame.
     void BeginFrame() {
-        m_loadBudget = 2;
+        m_uploadBudget = 4;
     }
 
-    /// @brief Retrieves the cover of a game, loading it if the frame budget allows or queueing an on-demand download.
-    /// @param[in] graphics the service that owns the GUI textures
-    /// @param[in] game the game
-    /// @return the cover, or `nullptr` if the game has none or it is not loaded yet
+    /// @brief Retrieves the cover of a game, uploading any background-decoded cover or queueing an async load/fetch.
     const ThemeAsset *Find(app::services::GraphicsService &graphics, const GameEntry &game);
 
-    /// @brief Retrieves the cached or downloaded synopsis/description of a game, queueing an on-demand fetch if needed.
-    /// @param[in] game the game
-    /// @return the description text, or empty if still fetching / unavailable
+    /// @brief Retrieves the cached or downloaded synopsis/description of a game, prioritizing its fetch if needed.
     std::string FindDescription(const GameEntry &game);
+
+    /// @brief Retrieves a cleaner canonical display title (from matched Libretro/Wikipedia metadata), if available.
+    std::string FindDisplayTitle(const GameEntry &game) const;
+
+    /// @brief Queues background cover loading/fetching for all games in the library automatically.
+    void PrefetchGames(const std::vector<GameEntry> &games);
+
+    /// @brief Re-queues missing/failed items (or all items if `force` is true, deleting cached metadata/covers state).
+    void Refresh(bool force = false);
 
     /// @brief Clears all in-memory and queued state (used when resetting saved data).
     void Clear();
+
+    /// @brief Returns structured JSON diagnostics for the REST probe (`/api/catalog`).
+    nlohmann::json GetDiagnosticsJson(const std::vector<GameEntry> &games) const;
+
+    /// @brief Runs a live HTTPS + storage + Libretro matching diagnostic probe (`POST /api/catalog/probe`).
+    nlohmann::json RunNetworkProbe(const std::vector<GameEntry> &games);
 
 private:
     struct Cover {
@@ -77,30 +104,100 @@ private:
         bool valid = false;
     };
 
-    std::unique_ptr<Cover> Load(app::services::GraphicsService &graphics, const GameEntry &game) const;
-    void EnqueueFetch(const GameEntry &game, bool needCover, bool needDescription);
-    void WorkerLoop(std::stop_token stopToken);
-    void LoadMetadataCache();
-    void SaveMetadataCache() const;
+    struct DecodedCover {
+        std::vector<std::uint8_t> rgba;
+        std::uint32_t width = 0;
+        std::uint32_t height = 0;
+        std::string source;
+    };
 
-    std::filesystem::path m_folder;
-    std::filesystem::path m_metadataPath;
-    std::unordered_map<std::string, std::unique_ptr<Cover>> m_covers; // by game path; null entries are misses
-    int m_loadBudget = 0;
+    struct IndexEntry {
+        std::string rawName;         // Exact Libretro filename without ".png"
+        std::string displayTitle;    // Title with region/disc tags stripped
+        std::string normalizedTitle; // Lowercase alphanumeric normalized title
+        std::vector<std::string> tokens;
+        std::uint8_t regionMask = 0; // bit0=U, bit1=E, bit2=J, bit3=T/A, bit4=W
+        int discNumber = 0;          // 0 = unspecified/single disc, 1..N = Disc N
+        bool isSpecial = false;      // Demo, Beta, Proto, Sample, Taikenban, Kiosk
+    };
 
-    mutable std::mutex m_mutex;
-    std::condition_variable_any m_cv;
     struct FetchTask {
         GameEntry game;
         bool needCover = false;
         bool needDescription = false;
+        bool highPriority = false;
     };
+
+    struct GameDiag {
+        std::string coverStatus = "pending"; // "pending", "loading", "ready", "not_found", "error"
+        std::string coverSource;
+        std::string matchedName;
+        double matchScore = 0.0;
+        std::string descStatus = "pending"; // "pending", "ready", "not_found"
+        std::uint64_t lastFetchMs = 0;
+        int lastHttpStatus = 0;
+        std::string lastError;
+    };
+
+    bool TryDecodeLocalCover(const GameEntry &game, DecodedCover &outDecoded) const;
+    bool DecodeAndDownscale(std::string_view rawBytes, DecodedCover &outDecoded) const;
+    void EnqueueTask(const GameEntry &game, bool needCover, bool needDescription, bool highPriority);
+    void WorkerLoop(std::stop_token stopToken, int workerIndex);
+    void EnsureLibretroIndexLoaded(void *httpClientRaw);
+    bool LoadIndexFromDisk(const std::filesystem::path &indexPath, bool &outIsFresh);
+    void SaveIndexToDisk(const std::filesystem::path &indexPath, const std::vector<std::string> &rawNames) const;
+    void BuildIndexEntries(const std::vector<std::string> &rawNames);
+    const IndexEntry *MatchLibretroIndex(const GameEntry &game, double &outScore) const;
+
+    void LoadMetadataCache();
+    void SaveMetadataCacheLocked() const;
+    void MaybeFlushMetadata(bool force);
+
+    std::filesystem::path m_folder;
+    std::filesystem::path m_metadataPath;
+    std::filesystem::path m_indexPath;
+
+    // UI-thread only map of uploaded GPU textures (keyed by game path UTF-8).
+    std::unordered_map<std::string, std::unique_ptr<Cover>> m_covers;
+    int m_uploadBudget = 0;
+
+    // Shared state protected by m_mutex.
+    mutable std::mutex m_mutex;
+    std::condition_variable_any m_cv;
     std::vector<FetchTask> m_queue;
+    std::unordered_set<std::string> m_queuedCoverKeys;
+    std::unordered_set<std::string> m_queuedDescKeys;
     std::unordered_set<std::string> m_attemptedCovers;
     std::unordered_set<std::string> m_attemptedDescriptions;
-    std::unordered_set<std::string> m_readyCovers; // keys whose downloaded cover is ready on disk
-    std::unordered_map<std::string, std::string> m_descriptions; // keyed by MetadataKey(game)
-    std::jthread m_worker;
+    std::unordered_map<std::string, DecodedCover> m_decodedReady; // ready for UI-thread D3D12 upload
+    std::unordered_map<std::string, GameMetadata> m_metadata;     // keyed by MetadataKey(game)
+    std::unordered_map<std::string, GameDiag> m_diags;            // keyed by game path UTF-8
+    bool m_metadataDirty = false;
+    std::chrono::steady_clock::time_point m_lastMetadataSave = std::chrono::steady_clock::now();
+
+    // Libretro Saturn boxart index (loaded once per session / cached 7 days on disk).
+    std::mutex m_indexInitMutex;
+    mutable std::mutex m_indexMutex;
+    std::vector<IndexEntry> m_indexEntries;
+    bool m_indexFetchAttempted = false;
+    bool m_indexLoaded = false;
+    std::string m_indexSource = "unloaded"; // "disk_cache", "github_api", "fallback_direct"
+    std::string m_indexError;
+
+    std::atomic<bool> m_pendingClearTextures{false};
+    std::atomic<int> m_workersStarted{0};
+    std::string m_workerInitError;
+
+    // Telemetry counters.
+    std::atomic<int> m_inFlight{0};
+    std::atomic<std::uint64_t> m_httpRequests{0};
+    std::atomic<std::uint64_t> m_httpSuccesses{0};
+    std::atomic<std::uint64_t> m_httpFailures{0};
+    std::atomic<std::uint64_t> m_localHits{0};
+    std::atomic<std::uint64_t> m_libretroHits{0};
+    std::atomic<std::uint64_t> m_wikiCoverHits{0};
+
+    std::vector<std::jthread> m_workers;
 };
 
 } // namespace platform::uwp::shell

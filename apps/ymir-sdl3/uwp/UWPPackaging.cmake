@@ -53,6 +53,7 @@ set(_ymir_uwp_assets
     "${_ymir_uwp_dir}/Assets/LargeTile.png"
     "${_ymir_uwp_dir}/Assets/SmallTile.png"
     "${_ymir_uwp_dir}/Assets/SplashScreen.png"
+    "${_ymir_uwp_dir}/Assets/SplashScreen.scale-200.png"
     "${_ymir_uwp_dir}/Assets/Square150x150Logo.png"
     "${_ymir_uwp_dir}/Assets/Square44x44Logo.png"
     "${_ymir_uwp_dir}/Assets/StoreLogo.png"

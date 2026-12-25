@@ -9,13 +9,17 @@
 #endif
 #include <winrt/Windows.Foundation.Collections.h>
 #include <winrt/Windows.Foundation.h>
+#include <winrt/Windows.Networking.Connectivity.h>
+#include <winrt/Windows.Networking.h>
 #include <winrt/Windows.Storage.Pickers.h>
 #include <winrt/Windows.Storage.h>
 #include <winrt/Windows.UI.ViewManagement.h>
 
 #include <cstdio>
+#include <deque>
 #include <fstream>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -52,6 +56,25 @@ std::thread *g_logPumpThread = nullptr;
 
 /// @brief The log file written by the pump thread. Closed by ShutdownLogRedirect().
 FILE *g_logFile = nullptr;
+
+/// @brief In-memory ring buffer of recent log lines for the REST diagnostic probe (`/api/logs`).
+constexpr std::size_t kMaxLogRingLines = 512;
+std::mutex g_logRingMutex;
+std::deque<std::string> g_logRing;
+
+void PushLogRingLine(std::string_view text) {
+    while (!text.empty() && (text.back() == '\n' || text.back() == '\r')) {
+        text.remove_suffix(1);
+    }
+    if (text.empty()) {
+        return;
+    }
+    std::scoped_lock lk{g_logRingMutex};
+    if (g_logRing.size() >= kMaxLogRingLines) {
+        g_logRing.pop_front();
+    }
+    g_logRing.emplace_back(text);
+}
 
 /// @brief Formats the current local date and time with millisecond precision (`[YYYY-MM-DD HH:MM:SS.mmm] `).
 std::string FormatLogTimestamp() {
@@ -191,6 +214,7 @@ std::filesystem::path RedirectStdioToLogFile() {
 
         auto flushLine = [&](std::string_view text) {
             const std::string stamped = FormatLogTimestamp() + std::string{text};
+            PushLogRingLine(stamped);
             std::fwrite(stamped.data(), 1, stamped.size(), logFile);
             std::fflush(logFile);
             if (debugging) {
@@ -230,6 +254,7 @@ void Trace(std::string_view message) {
     if (line.back() != '\n') {
         line.push_back('\n');
     }
+    PushLogRingLine(line);
     OutputDebugStringA(line.c_str());
 
     // g_logFile is only written by RedirectStdioToLogFile(), before any other thread exists, and by
@@ -418,6 +443,39 @@ void ShowFileDialog(SDL_FileDialogType type, SDL_DialogFileCallback callback, vo
         filterList.assign(filters, filters + numFilters);
     }
     ShowFileDialogAsync(type, callback, userdata, std::move(filterList), allowMany);
+}
+
+std::vector<std::string> GetRecentLogLines(std::size_t maxLines) {
+    std::scoped_lock lk{g_logRingMutex};
+    if (maxLines == 0 || g_logRing.empty()) {
+        return {};
+    }
+    const std::size_t count = std::min(maxLines, g_logRing.size());
+    const auto begin = g_logRing.end() - static_cast<std::ptrdiff_t>(count);
+    return {begin, g_logRing.end()};
+}
+
+std::vector<std::string> GetLocalIPv4Addresses() {
+    std::vector<std::string> result;
+    try {
+        using namespace winrt::Windows::Networking;
+        using namespace winrt::Windows::Networking::Connectivity;
+        const auto hosts = NetworkInformation::GetHostNames();
+        for (const auto &host : hosts) {
+            if (host.Type() != HostNameType::Ipv4) {
+                continue;
+            }
+            const std::string ip = to_string(host.CanonicalName());
+            if (ip.empty() || ip.starts_with("127.") || ip.starts_with("169.254.")) {
+                continue;
+            }
+            if (std::find(result.begin(), result.end(), ip) == result.end()) {
+                result.push_back(ip);
+            }
+        }
+    } catch (...) {
+    }
+    return result;
 }
 
 } // namespace platform::uwp
