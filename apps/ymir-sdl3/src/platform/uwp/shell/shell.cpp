@@ -44,8 +44,8 @@ namespace {
     /// @brief How long the "View: menu" hint stays on screen after a game starts, in seconds.
     constexpr double kInGameHintSeconds = 5.0;
 
-    /// @brief The version shown on the LCD of the top dashboard, next to the title.
-    constexpr std::string_view kVersionText = "v" Ymir_VERSION " UWP " YMIR_UWP_BUILD_NUMBER;
+    /// @brief The version and UWP build number shown on the bottom-right corner of the shell.
+    constexpr std::string_view kVersionText = "v" Ymir_VERSION " build " YMIR_UWP_BUILD_NUMBER;
 
     std::string ToUtf8(const std::filesystem::path &path) {
         const std::u8string text = path.u8string();

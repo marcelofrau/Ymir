@@ -89,3 +89,46 @@ function Find-YmirUwpPackage {
         Symbols      = Get-ChildItem $pkgDir.FullName -Filter '*.appxsym' | Select-Object -First 1
     }
 }
+
+<#
+.SYNOPSIS
+    Returns the upstream Ymir base version (Major.Minor.Patch) declared in the root CMakeLists.txt.
+#>
+function Get-YmirBaseVersion {
+    $cmake = Get-Content (Join-Path $YmirRoot 'CMakeLists.txt') -Raw
+    if ($cmake -notmatch 'project\(Ymir VERSION (\d+\.\d+\.\d+)\)') {
+        throw 'Could not parse project(Ymir VERSION X.Y.Z) from CMakeLists.txt'
+    }
+    return $Matches[1]
+}
+
+<#
+.SYNOPSIS
+    Reads the current UWP build number from apps/ymir-sdl3/uwp/build_number.txt.
+#>
+function Get-YmirUwpBuildNumber {
+    $path = Join-Path $YmirRoot 'apps\ymir-sdl3\uwp\build_number.txt'
+    if (!(Test-Path $path)) { return 0 }
+    $raw = (Get-Content $path -Raw).Trim()
+    if ($raw -notmatch '^\d+$') {
+        throw "Invalid UWP build number in ${path}: '$raw'"
+    }
+    $value = [int]$raw
+    if ($value -lt 0 -or $value -gt 65535) {
+        throw "UWP build number out of range (0..65535) in ${path}: $value"
+    }
+    return $value
+}
+
+<#
+.SYNOPSIS
+    Writes a validated UWP build number (0..65535) to apps/ymir-sdl3/uwp/build_number.txt (UTF-8 without BOM, LF).
+#>
+function Set-YmirUwpBuildNumber {
+    param([Parameter(Mandatory)][int]$BuildNumber)
+    if ($BuildNumber -lt 0 -or $BuildNumber -gt 65535) {
+        throw "UWP build number must be between 0 and 65535 (got $BuildNumber)"
+    }
+    $path = Join-Path $YmirRoot 'apps\ymir-sdl3\uwp\build_number.txt'
+    [System.IO.File]::WriteAllText($path, "$BuildNumber`n", (New-Object System.Text.UTF8Encoding($false)))
+}

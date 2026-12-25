@@ -10,7 +10,21 @@ set(Ymir_UWP_PUBLISHER "CN=CMake Test Cert" CACHE STRING
 set(Ymir_UWP_CERTIFICATE "" CACHE FILEPATH
     "Optional .pfx used to sign the UWP package; CMake's test certificate (CN=CMake Test Cert) is used if empty")
 set(Ymir_UWP_PACKAGE_VERSION "" CACHE STRING
-    "UWP package version (four numbers, e.g. 0.4.0.12); defaults to <Ymir version>.0. CI sets it from the tag/run")
+    "UWP package version (four numbers, e.g. 0.4.4.1432); defaults to <Ymir version>.<uwp/build_number.txt>. CI sets it from the tag/build number")
+
+set(_ymir_uwp_dir "${CMAKE_CURRENT_SOURCE_DIR}/uwp")
+set(_ymir_uwp_build_number_file "${_ymir_uwp_dir}/build_number.txt")
+# Reconfigure automatically whenever the tracked build number changes (e.g. via scripts/uwp/bump-build.ps1).
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_ymir_uwp_build_number_file}")
+if (EXISTS "${_ymir_uwp_build_number_file}")
+    file(READ "${_ymir_uwp_build_number_file}" _ymir_uwp_default_build_number)
+    string(STRIP "${_ymir_uwp_default_build_number}" _ymir_uwp_default_build_number)
+    if (NOT _ymir_uwp_default_build_number MATCHES "^[0-9]+$" OR _ymir_uwp_default_build_number GREATER 65535)
+        message(FATAL_ERROR "Invalid build number in ${_ymir_uwp_build_number_file} (expected integer 0..65535): '${_ymir_uwp_default_build_number}'")
+    endif ()
+else ()
+    set(_ymir_uwp_default_build_number "0")
+endif ()
 
 if (Ymir_UWP_PACKAGE_VERSION)
     if (NOT Ymir_UWP_PACKAGE_VERSION MATCHES "^[0-9]+[.][0-9]+[.][0-9]+[.][0-9]+$")
@@ -18,7 +32,7 @@ if (Ymir_UWP_PACKAGE_VERSION)
     endif ()
     set(_ymir_uwp_version "${Ymir_UWP_PACKAGE_VERSION}")
 else ()
-    set(_ymir_uwp_version "${Ymir_VERSION_MAJOR}.${Ymir_VERSION_MINOR}.${Ymir_VERSION_PATCH}.0")
+    set(_ymir_uwp_version "${Ymir_VERSION_MAJOR}.${Ymir_VERSION_MINOR}.${Ymir_VERSION_PATCH}.${_ymir_uwp_default_build_number}")
 endif ()
 string(REPLACE "." ";" _ymir_uwp_version_parts "${_ymir_uwp_version}")
 foreach (_part IN LISTS _ymir_uwp_version_parts)
@@ -27,10 +41,8 @@ foreach (_part IN LISTS _ymir_uwp_version_parts)
     endif ()
 endforeach ()
 list(GET _ymir_uwp_version_parts 3 _ymir_uwp_build_number)
-message(STATUS "Ymir UWP: package version ${_ymir_uwp_version}")
+message(STATUS "Ymir UWP: package version ${_ymir_uwp_version} (build ${_ymir_uwp_build_number})")
 target_compile_definitions(ymir-sdl3 PRIVATE "YMIR_UWP_BUILD_NUMBER=\"${_ymir_uwp_build_number}\"")
-
-set(_ymir_uwp_dir "${CMAKE_CURRENT_SOURCE_DIR}/uwp")
 
 ## Package manifest
 configure_file("${_ymir_uwp_dir}/Package.appxmanifest.in" "${CMAKE_CURRENT_BINARY_DIR}/Package.appxmanifest" @ONLY)
@@ -85,6 +97,9 @@ set_target_properties(ymir-sdl3 PROPERTIES
 )
 
 unset(_ymir_uwp_dir)
+unset(_ymir_uwp_build_number_file)
+unset(_ymir_uwp_default_build_number)
+unset(_ymir_uwp_build_number)
 unset(_ymir_uwp_assets)
 unset(_ymir_sdl3_dll)
 unset(_ymir_uwp_certificate)

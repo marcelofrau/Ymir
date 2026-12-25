@@ -17,7 +17,10 @@
     auto (default: 2026 if installed, otherwise 2022), 2026 or 2022.
 
 .PARAMETER PackageVersion
-    Optional four-part package version (e.g. 0.4.0.12). Defaults to <Ymir version>.0.
+    Optional four-part package version (e.g. 0.4.4.1432). Defaults to <Ymir version>.<apps/ymir-sdl3/uwp/build_number.txt>.
+
+.PARAMETER BumpBuild
+    Increment apps/ymir-sdl3/uwp/build_number.txt before configuring and building.
 
 .PARAMETER Reconfigure
     Re-run the CMake configure step with --fresh. Does not delete anything.
@@ -29,11 +32,16 @@ param(
     [ValidateSet('Debug', 'Release')][string]$Configuration = 'Release',
     [ValidateSet('auto', '2026', '2022')][string]$VisualStudio = 'auto',
     [string]$PackageVersion = '',
+    [switch]$BumpBuild,
     [switch]$Reconfigure
 )
 
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'common.ps1')
+
+if ($BumpBuild) {
+    & (Join-Path $PSScriptRoot 'bump-build.ps1')
+}
 
 $toolchain = Resolve-YmirUwpToolchain -VisualStudio $VisualStudio
 $cmakeConfig = Get-YmirUwpCMakeConfig $Configuration

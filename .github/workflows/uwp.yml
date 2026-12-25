@@ -73,8 +73,17 @@ jobs:
           } elseif ($env:GITHUB_REF -like 'refs/tags/*') {
             throw "Release tags must look like uwp-vX.Y.Z.R (got $env:GITHUB_REF)"
           } else {
-            if ([int]$env:GITHUB_RUN_NUMBER -gt 65535) { throw 'GitHub run number exceeds the UWP package version limit (65535)' }
-            $version = "$base.$env:GITHUB_RUN_NUMBER"
+            $buildFile = 'apps/ymir-sdl3/uwp/build_number.txt'
+            if (Test-Path $buildFile) {
+              $buildNum = (Get-Content $buildFile -Raw).Trim()
+              if ($buildNum -notmatch '^\d+$' -or [int]$buildNum -gt 65535) {
+                throw "Invalid build number in ${buildFile}: '$buildNum'"
+              }
+            } else {
+              $buildNum = $env:GITHUB_RUN_NUMBER
+              if ([int]$buildNum -gt 65535) { throw 'GitHub run number exceeds the UWP package version limit (65535)' }
+            }
+            $version = "$base.$buildNum"
           }
           Write-Host "Package version: $version"
           "version=$version" >> $env:GITHUB_OUTPUT
