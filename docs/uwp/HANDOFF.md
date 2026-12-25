@@ -8,19 +8,21 @@
 > | Item | Estado |
 > |---|---|
 > | **Boot no Xbox** | ✅ **Completo.** D3D12, ImGui, XAudio2, thread do emulador, loop principal, frames apresentados |
-> | **Splash** | ✅ Some. O CoreWindow ativa no primeiro `SDL_PollEvent` do loop principal |
+> | **Splash** | ✅ Logo transparente (planeta + wordmark YMIR em RGBA 620x300) sobre `BackgroundColor="#000000"`, sem caixa/fundo retangular opaco. Some quando o CoreWindow ativa no primeiro `SDL_PollEvent` do loop principal |
 > | **GUI (ImGui)** | ✅ Aparece, 1920x1080, `io.DisplaySize` correto |
 > | **Áudio** | ✅ XAudio2. O WASAPI do SDL **trava** no Xbox (deadlock no `SDL_OpenAudioDeviceStream`) |
 > | **Entrada no emulador** | ✅ O gamepad já dirige o Saturn pelas bindings padrão da porta 1 |
-> | **Shell (GUI nova do Xbox)** | ✅ **Já executada pelo usuário no Xbox.** Interface própria com wizard inicial, grid da biblioteca, menu de pausa e About personalizado. Ajustes de versão/créditos, altura do grid e fluxo de boot da BIOS compilados em 2026-10-24; aguardam conferência visual no console. | Interface padrão no Xbox; GUI desktop fica como modo avançado. Código e documentação em `src/platform/uwp/shell/` e [shell/README.md](shell/README.md) |
+> | **Shell (GUI nova do Xbox)** | ✅ **Já executada pelo usuário no Xbox.** Interface própria com wizard inicial, grid da biblioteca, menu de pausa e About personalizado. Release 0.4.2.1 inclui ajustes de versão/créditos, altura do grid e fluxo de boot da BIOS; aguarda validação desta versão no console. | Interface padrão no Xbox; GUI desktop fica como modo avançado. Código e documentação em `src/platform/uwp/shell/` e [shell/README.md](shell/README.md) |
 > | **GUI navegável pelo gamepad** | ✅ **Funcionando no console** (GUI desktop, agora modo avançado). Cursor virtual no analógico direito (`RB` = clique esquerdo, `LB` = clique direito), d-pad/stick esquerdo = nav do ImGui (`A` ativa, `B` volta). **L3, R3 ou View** alternam o foco entre `Emulator` e `GUI` (com salto automático para o menu `File` e atalhos `X` = Load disc, `Y` = Settings quando em modo GUI). Ver [TESTING.md](TESTING.md) §5 |
 > | **File picker** | Shell tem navegador próprio com drives, pastas e filtros de imagem/BIOS. Enumeração de drives e pastas agora roda em background com estado de carregamento; compilado em 2026-10-24, falta validar responsividade no Xbox. Os diálogos da GUI desktop continuam separados |
 > | **Emulação de verdade** | ✅ **Validada em hardware real a 60 fps (`RelWithDebInfo`).** Testados: BIOS US v1.00, *Sonic Jam* (`.cue`), *Road Rash* (`.chd`) e *Sega Rally Championship Plus* (`.cue`) |
-> | **Última validação da emulação** | **Run 16** (2026-10-22) — 60 fps (`100.1%`, `vdp2=60fps`), sem input lag (`syncInWindowedMode = true`). As capturas confirmam a Shell no Xbox; esta rodada de ajustes ainda não foi validada |
-> | **Próximo teste do usuário** | Instalar `out/dist/ymir-uwp_0.4.2.0_x64.zip`; testar seleção/troca da BIOS (notificação, boot sem disco, setup e depois carga do jogo), versão/About, corte do grid/footer, wizard e picker. Não considerar validado até receber o resultado |
-> | **HEAD** | ver `git log --oneline -3` em `uwp/main` |
+> | **Última validação da emulação** | **Run 16** (2026-10-22) — 60 fps (`100.1%`, `vdp2=60fps`), sem input lag (`syncInWindowedMode = true`). A versão 0.4.2.1 foi publicada antes do teste deste pacote, a pedido do usuário; validação em hardware ainda pendente |
+> | **Versão / Build number** | Base upstream **0.4.4** (`d54caa05`) + build number rastreado em `apps/ymir-sdl3/uwp/build_number.txt` (atualmente **`1432`** → pacote **`0.4.4.1432`**). Script `scripts/uwp/bump-build.ps1` (ou `build.ps1 -BumpBuild`) incrementa o build; Shell exibe `v0.4.4 build 1432` |
+> | **Primeira release** | Publicada em 2026-10-24: [Ymir UWP 0.4.2.1](https://github.com/marcelofrau/Ymir/releases/tag/uwp-v0.4.2.1). CI run `40088545710` verde; inclui ZIP principal, símbolos e notas em inglês. O ZIP inclui `Microsoft.VCLibs.x64.14.00.appx` em `Dependencies/x64/`; SHA-256: `675334878027bde884927b723e9c7864e910e7633acd97ce41bc3cdcc3ff2b83` |
+> | **Próximo teste do usuário** | Reabrir a solution corrigida (`Ymir.slnx`) no Visual Studio 2026 em **`RelWithDebInfo | x64`**, conferir se `ymir-sdl3` é o Startup Project e o destino do F5 (Local Machine ou Remote Machine com IP do Xbox + Universal) e rodar F5 (build `0.4.4.1432`). Validar o splash transparente sem quadrado, o label `v0.4.4 build 1432`, o About e (quando pronto) leitura de CD do drive óptico |
+> | **HEAD** | `main` em `d54caa05` (merge do `upstream/main` v0.4.4) + alterações não commitadas no working tree (drive óptico UWP, fix do `open-vs.ps1`, splash transparente e lógica de build number `1432`) |
 >
-> **Última atualização deste bloco:** 2026-10-24, agente OpenCode (BIOS setup, versionamento, README, layout do grid e release draft).
+> **Última atualização deste bloco:** 2026-12-24, agente Antigravity (fix do `Ymir.slnx` no `open-vs.ps1`, splash transparente e lógica de build number `1432`).
 >
 > ---
 >
@@ -1557,7 +1559,121 @@ deploy nem inicia o app.
 
 ---
 
-## 1. Estado atual (o que já está pronto e validado)
+### Entrada do agente OpenCode — 2026-10-24 (primeira release UWP em draft)
+
+**Tag e CI:** criada e enviada `uwp-v0.4.2.1` sobre `main` (`b3699c80`). Workflow `40088545710` terminou verde, incluindo
+build UWP Release, empacotamento e criação do GitHub Release draft.
+
+**Assets e notas:** draft [Ymir UWP 0.4.2.1](https://github.com/marcelofrau/Ymir/releases/tag/untagged-f186744795c259425644)
+contém `ymir-uwp_0.4.2.1_x64.zip` e `ymir-uwp_0.4.2.1_x64_symbols.zip`; o corpo foi substituído por notas em inglês
+formatadas. O ZIP principal foi baixado do próprio draft e inspecionado: inclui MSIX, certificado, `INSTALL.md`,
+`Install.ps1`, `Add-AppDevPackage.ps1` e `Dependencies/x64/Microsoft.VCLibs.x64.14.00.appx`. SHA-256:
+`675334878027bde884927b723e9c7864e910e7633acd97ce41bc3cdcc3ff2b83`.
+
+**Não publicado:** o draft permanece privado até o usuário testar o pacote exato no Xbox. O certificado continua sendo
+`CN=CMake Test Cert`; as notas deixam isso explícito. A mensagem para o beta-test channel será enviada somente quando
+a release estiver pública.
+
+---
+
+### Entrada do agente OpenCode — 2026-10-24 (release publicada a pedido do usuário)
+
+**Publicação:** o usuário autorizou publicar antes da validação manual no Xbox. A release `uwp-v0.4.2.1` agora está
+pública em https://github.com/marcelofrau/Ymir/releases/tag/uwp-v0.4.2.1, marcada como estável/latest. Os dois ZIPs
+permanecem anexados; o ZIP principal e seu conteúdo (incluindo VCLibs) foram verificados antes da publicação.
+
+**Status de validação:** CI verde e ZIP inspecionado, mas esta versão exata ainda não foi executada no console. O
+usuário deve testar o pacote publicado antes de enviar o convite ao beta-test channel. A identidade de assinatura segue
+`CN=CMake Test Cert`.
+
+---
+
+### Entrada do agente OpenCode - 2026-12-20 (leitura de disco pelo drive do Xbox, ainda nao testada)
+
+**Feature:** o Ymir passa a listar e ler CDs do drive optico do proprio console, pelo mesmo caminho que o
+`xbox-game-vault` provou no Xbox: `Windows.Devices.Custom` sobre a classe de interface CD-ROM
+`{53f56308-b6bf-11d0-94f2-00a0c91efb8b}` (declarada como `DeviceCapability` no manifest) + `IOCTL_SCSI_PASS_THROUGH`.
+O `CreateFile` em `\\.\X:` continua recusado no AppContainer; nao usar esse caminho.
+
+**Delta:**
+- `libs/ymir-core/src/ymir/media/host_cd_uwp.cpp` (novo, compilado so no UWP quando `Ymir_FF_HOST_CD_DRIVES=ON`):
+  implementa `host::EnumerateHostCDDrives`, `host::OpenCDDrive`, `HostCDDevice` (`readSector`/`readSectors` via
+  `READ CD` 0xBE) e `HostCDDevice::IsDriveReady`. Um worker proprio faz as chamadas WinRT; o chamador bombeia o
+  dispatcher do CoreWindow enquanto espera (o `open` nao termina com a thread da janela parada). O CDB sai de
+  `scsi::op` do proprio Ymir.
+- `cmake/config/platform-uwp.json`: `Ymir_FF_HOST_CD_DRIVES: ON` (antes OFF).
+- `libs/ymir-core/CMakeLists.txt`: ramo `Ymir_PLATFORM_UWP` no bloco `Ymir_FF_HOST_CD_DRIVES`.
+- `apps/ymir-sdl3/uwp/Package.appxmanifest.in`: `<DeviceCapability Name="optical" />` e a classe CD-ROM.
+
+**Estado:** compila limpo no UWP Debug (`scripts/uwp/build.ps1 -Configuration Debug`, exit 0). Manifest gerado contem
+as capabilities. **Nao testado no Xbox.** A Shell ainda nao tem entrada propria; o teste e pela GUI desktop (modo
+avancado): menu Disc -> Load from drive. Sem UI nova nesta rodada.
+
+---
+
+### Entrada do agente OpenCode - 2026-12-20 (merge do upstream/main, 79 commits)
+
+**Merge:** `d54caa05` em `main` traz `upstream/main` (`41ad2d6f`, v0.4.4) sobre o fork. Conflitos resolvidos:
+`.gitmodules` (ficam os dois: `vendor/SDL3-uwp` do fork e `vendor/SDL3/SDL` + `vendor/volk/volk` do upstream),
+`README.md` (fica o do fork), `vcpkg.json` (tira `sdl3`, que virou submódulo no upstream; mantém `catch2`/`curl`/`openssl`
+com `platform: !uwp` do fork).
+
+**Ajustes UWP para o upstream vendorizar o SDL3:**
+- `vendor/CMakeLists.txt`: `add_subdirectory(SDL3)` só fora do UWP; no UWP `find_package(SDL3 CONFIG REQUIRED)` do
+  pré-compilado em `out/uwp-deps` (o ImGui precisa do target).
+- `apps/ymir-sdl3/CMakeLists.txt`: `find_package(SDL3 CONFIG REQUIRED)` também sob `Ymir_PLATFORM_UWP`, porque
+  targets importados são visíveis só no diretório e abaixo (`vendor/` e `apps/` são irmãos).
+- `vcpkg` baseline novo (submodule) mudou o nome da lib debug do zlib (`libzsd.lib`); configure antigo falhava no
+  link com `zsd.lib`. `build.ps1 -Reconfigure` resolve (reinstala o manifest vcpkg).
+
+**Submodules:** `git submodule update --init --recursive` atualizou todos e inicializou `vendor/SDL3/SDL` e
+`vendor/volk/volk`.
+
+**Build:** UWP Debug com `-Reconfigure`, exit 0. **Não testado no Xbox.** Os workflows novos do upstream
+(`build-linux/macos/windows`, `rolling-release`) só chegam ao GitHub no push e chegam ativos; desligar depois.
+
+---
+
+### Entrada do agente Antigravity — 2026-12-24 (fix do F5/`Ymir.slnx`, splash transparente e build number 1432)
+
+**Investigação do F5 no Visual Studio:**
+- Bug confirmado em `scripts/uwp/open-vs.ps1`: a regex `(Path|Project)="([^"]+)"` que gera o atalho `Ymir.slnx` na raiz
+  corrompia `<Build Solution="..." Project="false"/>` do `INSTALL.vcxproj` para
+  `Project="out/build/UWP-x86-64-AVX2-MSVC/false"`. Corrigido para reescrever somente caminhos terminados em `.vcxproj`.
+- Estado de usuário observado em `out/build/UWP-x86-64-AVX2-MSVC/apps/ymir-sdl3/ymir-sdl3.vcxproj.user`: `Release|x64`
+  estava configurado com `DebuggerFlavor=UWPRemoteDebugger` (Remote Machine) **sem** `<RemoteDebugMachine>` nem
+  `<AuthenticationMode>Universal</AuthenticationMode>`, e `Release` desliga símbolos (`GenerateDebugInformation=false`).
+  O usuário deve usar `RelWithDebInfo|x64` (ou `Debug|x64`) e conferir Local Machine vs Remote Machine (com IP do Xbox).
+
+**Splash screen transparente e social preview (estética Sega Saturn anos 90):**
+- `apps/ymir-sdl3/uwp/Assets/SplashScreen.png` era um PNG 24-bit RGB opaco (`620x300`) com fundo retangular de metal
+  escovado, o que causava o quadrado visível cercado de preto no console.
+- Substituído por arte composta em PNG 32-bit RGBA (`620x300`, fundo transparente) preservando o ícone do Ymir com
+  trilhas orbitais ciano do BIOS do Saturn, brilho prismático de CD-ROM, tipografia metálica 3D `YMIR` e legenda
+  `SEGA SATURN • UWP`, com `BackgroundColor="#000000"` em `<uap:SplashScreen>` no `Package.appxmanifest.in`.
+- `docs/images/ymir-uwp-social-preview.jpg` (`1280x640`) refeito com o ícone do Ymir, título 3D `YMIR` (`SEGA SATURN
+  EMULATOR • XBOX & UWP`), console Sega Saturn, controle 6 botões, CD-ROM iridescente e cubos wireframe no espaço do
+  BIOS.
+- Galeria de screenshots da Shell (`docs/images/shell-{home,library,wizard,settings,pause,about}.png`, 1280x720)
+  renderizada offline diretamente a partir do código real ImGui da Shell em canvas CPU (sem deploy/execução do UWP) e
+  adicionada ao `README.md`.
+
+**Lógica de build number (incrementado para `1432`):**
+- Adicionado `apps/ymir-sdl3/uwp/build_number.txt` (valor atual `1432`), lido por `apps/ymir-sdl3/uwp/UWPPackaging.cmake`
+  como padrão do 4º componente da versão do pacote (`0.4.4.1432`) e vigiado via `CMAKE_CONFIGURE_DEPENDS`.
+- Adicionados helpers em `scripts/uwp/common.ps1`, o script `scripts/uwp/bump-build.ps1` (incrementa +1 ou `-Set <N>`) e
+  o switch `-BumpBuild` em `scripts/uwp/build.ps1`. `.github/workflows/uwp.yml` também lê `build_number.txt` em builds
+  sem tag em vez de `GITHUB_RUN_NUMBER`.
+- `apps/ymir-sdl3/src/platform/uwp/shell/shell.cpp` passou a exibir `v<Ymir_VERSION> build <YMIR_UWP_BUILD_NUMBER>`
+  (ex.: `v0.4.4 build 1432`) em vez de `UWP <N>`.
+
+**Verificado:** `bump-build.ps1` (`1431 -> 1432`), `open-vs.ps1 -NoOpen` (`Ymir.slnx` sem `Project=".../false"` e
+`Package.appxmanifest` com `0.4.4.1432`) e `build.ps1 -Configuration Release` (exit 0; gerou
+`ymir-sdl3_0.4.4.1432_x64_RelWithDebInfo.msix` + `.appxsym`). **Não testado no Xbox nem no PC** (regra de deploy).
+
+---
+
+## 1. Estado atual (o que ja esta pronto e validado)
 
 Validado na máquina de origem em 2026-10-20 (VS Build Tools 2026 18.x, MSVC 14.51, Windows SDK 10.0.26100, CMake 4.3.2):
 
@@ -1573,11 +1689,11 @@ Validado na máquina de origem em 2026-10-20 (VS Build Tools 2026 18.x, MSVC 14.
 | Conteúdo do `.msix`: `ymir-sdl3.exe`, `SDL3.dll`, `Assets\*.png`, `resources.pri`, `AppxSignature.p7x` | ✅ conferido |
 | Shaders DXIL assinados (hash do container DXBC diferente de zero) | ✅ conferido |
 | Build desktop (preset `Full-x86-64-AVX2-MSVC-Release`) e testes continuam passando | ✅ 14/14 na 0.4.2 (seção 1.1) |
-| `scripts/uwp/package.ps1` → `out/dist/ymir-uwp_<ver>_x64.zip` (msix, cer, VCLibs, Install.ps1, INSTALL.md) + zip de símbolos | ✅ build Release 0.4.2.0 em 2026-10-24 após About/grid/BIOS flow: `ymir-uwp_0.4.2.0_x64.zip` (16.9 MiB) e symbols zip (17.8 MiB) |
-| CI/CD `.github/workflows/uwp.yml` (build, artifact, draft por tag `uwp-v*`) | ✅ primeiro run verde em 2026-10-20 (runner `windows-2025`, VS 2026, versão 0.4.0.2). Nova versão do workflow validada pelo parser YAML local; execução no GitHub e draft ainda não testados |
+| `scripts/uwp/package.ps1` → `ymir-uwp_<ver>_x64.zip` (MSIX, cer, VCLibs, installers, INSTALL.md) + symbols ZIP | ✅ Release `0.4.2.1` publicada em 2026-10-24. ZIP de 16.9 MiB e symbols de 16.1 MiB; conteúdo do ZIP principal conferido, incluindo `Dependencies/x64/Microsoft.VCLibs.x64.14.00.appx` |
+| CI/CD `.github/workflows/uwp.yml` (build, artifact, draft por tag `uwp-v*`) | ✅ tag `uwp-v0.4.2.1`: run `40088545710` verde; release pública/latest criada com os dois ZIPs e notas formatadas em inglês. A publicação foi autorizada pelo usuário antes do teste manual do ZIP no Xbox |
 | Sincronizado com o upstream **0.4.2** (`8cdf0a53`) por rebase em 2026-10-20; build UWP Release limpo (`--fresh`, baseline nova do vcpkg) | ✅ |
 | Fallback VS 2022 (preset `UWP-x86-64-AVX2-MSVC-VS2022`) | ⚠️ configurado, mas **não compilado**: a máquina de origem e o runner do GitHub têm VS 2026 |
-| **Rodar o app** (PC ou Xbox) | ✅ Xbox: boot, GUI e emulação validados em runs anteriores (run 16, 2026-10-22). A Shell também foi aberta pelo usuário. O build Release atual ainda aguarda validação manual do BIOS flow/grid/About; PC não testado |
+| **Rodar o app** (PC ou Xbox) | ✅ Xbox: boot, GUI e emulação validados em runs anteriores (run 16, 2026-10-22). Release 0.4.2.1 publicada antes do teste manual; validação do BIOS flow/grid/About nesta versão ainda pendente. PC não testado |
 
 ### 1.1 Testar no Xbox sem mexer na GUI
 
@@ -2003,6 +2119,9 @@ Escolha **uma** das opções:
 | 2026-10-24 | Shell UI + picker (máquina de origem) | OK (build); teste manual pendente | Ajustados About, textos do wizard, altura/posição do card, grid/tabs centralizadas e esferas mais baixas. Listagem de drives/pastas movida para worker para manter UI responsiva. Build UWP Release gerou o MSIX e `out/dist/ymir-uwp_0.4.2.0_x64.zip`; validar no Xbox ainda pendente |
 | 2026-10-24 | Versão do port, README, grid e release (máquina de origem) | OK (build); Xbox/GitHub pendentes | About exibe versão Ymir + revisão UWP; Release desliga `-dev`; grid cresceu 25 px e footer desceu. README recebeu social preview e créditos. CI separa permissões e cria draft em tags. ZIP `0.4.2.0` recompilado; teste visual manual pendente |
 | 2026-10-24 | Boot inicial da BIOS após seleção/troca (máquina de origem) | OK (build); Xbox pendente | Shell agora ejeta disco, reseta e retoma o Saturn na BIOS, com orientação para concluir setup e depois carregar jogo. Abrange Wizard, Settings da Shell, scan de BIOS e IPL Settings da GUI avançada no UWP. ZIP Release `0.4.2.0` recompilado; teste no Xbox ainda pendente |
+| 2026-10-24 | Primeira release UWP (máquina de origem + GitHub) | CI verde; draft criado; Xbox pendente | Tag `uwp-v0.4.2.1`; run `40088545710`; release notes em inglês. ZIP baixado do draft e conferido: VCLibs está incluído em `Dependencies/x64/`. Não publicar até testar o pacote exato no Xbox; mensagem para beta testers preparada, ainda não enviada |
+| 2026-10-24 | Publicação da primeira release UWP | Publicada a pedido do usuário; teste Xbox pendente | Release `uwp-v0.4.2.1` está pública/latest, com ZIP principal e símbolos. CI e conteúdo do ZIP verificados; versão exata ainda não rodou no console. Mensagem para beta testers pronta, aguardando validação do usuário antes de enviar |
+| 2026-12-24 | Fix F5/`Ymir.slnx`, splash transparente e build number `1432` | OK (build Release `0.4.4.1432`); teste manual pendente | Corrigida regex do `open-vs.ps1` que corrompia `Project="false"` em `Ymir.slnx`; novo `SplashScreen.png` 32-bit RGBA transparente sobre `#000000`; adicionado `build_number.txt` + `bump-build.ps1` + `-BumpBuild`, incrementado para `1432` (`ymir-sdl3_0.4.4.1432_x64_RelWithDebInfo.msix`) |
 | | | | |
 
 ---

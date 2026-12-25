@@ -155,6 +155,7 @@ ymir-uwp_<ver>_x64_symbols.zip                      → .appxsym (símbolos pra 
 | D24 | **Interface própria para o Xbox, a "Shell"** (`src/platform/uwp/shell/`), temática da BIOS do Saturn, com a GUI desktop mantida como modo avançado | A GUI desktop é menu bar + janelas pensadas para mouse; adaptá-la exigiria mexer no código mais ativo do upstream (`app.cpp`, `ui/`). A Shell fica inteira em diretórios do port, presa por ganchos de 1 a 3 linhas sob `YMIR_PLATFORM_UWP`, usa a navegação nativa do ImGui (D22) sobre widgets desenhados à mão e reaproveita os eventos/serviços do Ymir. Config em `shell.toml` próprio, para não tocar em `settings.cpp`. Arquitetura e decisões S1–S9 em [shell/README.md](shell/README.md) | Readaptar a GUI desktop no lugar; portar o `ImGuiFullscreen` do XBSX2 (tema próprio brigaria com ele) |
 | D25 | **Versão do Ymir separada da revisão do port:** o upstream continua `X.Y.Z`; o quarto campo do pacote (`X.Y.Z.R`) é a revisão UWP, mostrada na Shell e no About | Mantém a versão do emulador fiel ao upstream, mas permite identificar atualizações internas do port e preservar a ordenação que o Windows exige para atualizar o pacote | Alterar `Ymir_VERSION` para incluir o número do fork ou mostrar apenas a versão do upstream |
 | D26 | **Release por tag cria GitHub draft**, não publicação pública automática | O ZIP exato do tag precisa ser validado pelo usuário no Xbox antes de ficar público; build e publicação também usam permissões separadas | Publicar imediatamente ao criar a tag, antes do teste manual do pacote |
+| D27 | **Leitura do CD pelo drive do console via `Windows.Devices.Custom` + `IOCTL_SCSI_PASS_THROUGH`** (`host_cd_uwp.cpp`), com a classe de interface CD-ROM declarada como `DeviceCapability` | No AppContainer `CreateFile` em `\\.\X:` e volumes sao recusados; a interface de dispositivo do drive e o caminho que o `xbox-game-vault` provou funcionar no console. As chamadas WinRT rodam num worker thread e o chamador bombeia o dispatcher do CoreWindow, porque o `open` assincrono nao completa com a thread da janela parada | `CreateFile` em `\\.\X:` / DeviceIoControl direto (recusado no AppContainer); mexer no `vendor/SDL3-uwp` |
 
 ## 5. Macros e opções de CMake
 
@@ -168,8 +169,9 @@ ymir-uwp_<ver>_x64_symbols.zip                      → .appxsym (símbolos pra 
 | `Ymir_UWP_PACKAGE_NAME` | cache, `UWPPackaging.cmake` | `Ymir.SaturnEmulator.UWP` | Identity Name do pacote |
 | `Ymir_UWP_PUBLISHER` | cache, `UWPPackaging.cmake` | `CN=CMake Test Cert` | Precisa ser igual ao subject do certificado |
 | `Ymir_UWP_CERTIFICATE` | cache, `UWPPackaging.cmake` | vazio | `.pfx` próprio (opcional, sem senha) |
-| `Ymir_UWP_PACKAGE_VERSION` | cache, `UWPPackaging.cmake` | vazio = `<versão do Ymir>.0` | Versão do pacote, com 4 números; o 4º identifica o build UWP exibido na Shell/About (CI: tag ou run; cada campo 0–65535) |
+| `Ymir_UWP_PACKAGE_VERSION` | cache, `UWPPackaging.cmake` | vazio = `<versão do Ymir>.<build_number.txt>` | Versão do pacote, com 4 números; o 4º é o build number UWP (lido de `apps/ymir-sdl3/uwp/build_number.txt` ou sobrescrito por tag/parâmetro) exibido na Shell/About (cada campo 0–65535) |
 | `MIO_WINAPI_APP` | `vendor/mio/include/mio/detail/mmap.ipp` | 1 (automático) | APIs `*FromApp` no mio |
+| `Ymir_FF_HOST_CD_DRIVES` | `cmake/config/platform-uwp.json` | ON | Compila `host_cd_uwp.cpp` (drive óptico do console) |
 
 ## 6. Mapa das mudanças (o delta do fork)
 
@@ -182,9 +184,10 @@ ymir-uwp_<ver>_x64_symbols.zip                      → .appxsym (símbolos pra 
   `UWP-x86-64-AVX2-MSVC` (VS 2026) e `UWP-x86-64-AVX2-MSVC-VS2022` (fallback). A config base é
   `cmake/config/platform-uwp.json` (novo).
 - `cmake/CompileShaders.cmake`: no UWP usa o DXC do Windows SDK. Também ganhou fallback pro SDK quando o `dxc` não está no PATH.
-- `vcpkg.json`: `curl`, `openssl`, `sdl3` e `catch2` com `"platform": "!uwp"`.
+- `vcpkg.json`: `curl`, `openssl` e `catch2` com `"platform": "!uwp"` (o upstream removeu o port `sdl3`; SDL3 agora vem do submódulo `vendor/SDL3/SDL` no desktop).
 - `vcpkg-overlay-ports/uwp/{rtmidi,tomlplusplus}` (novos), usados só pelo preset UWP (`VCPKG_OVERLAY_PORTS`).
-- `vendor/CMakeLists.txt`: discord-rpc só quando `Ymir_ENABLE_DISCORD_RPC`.
+- `vendor/CMakeLists.txt`: discord-rpc só quando `Ymir_ENABLE_DISCORD_RPC`; `add_subdirectory(SDL3)` só fora do UWP; no UWP `find_package(SDL3 CONFIG REQUIRED)` (pré-compilado em `out/uwp-deps`, para o ImGui).
+- `apps/ymir-sdl3/CMakeLists.txt`: `find_package(SDL3 CONFIG REQUIRED)` de novo sob `Ymir_PLATFORM_UWP` (targets importados são visíveis no diretório e abaixo, não entre irmãos `vendor/` e `apps/`).
 - `.gitmodules`:
   - novo submódulo `vendor/SDL3-uwp` (SternXD, branch `uwp-3.4.16`, shallow);
   - **`vendor/mio` precisa apontar pro fork com o patch UWP** (ver HANDOFF, passo 1).
@@ -194,7 +197,8 @@ ymir-uwp_<ver>_x64_symbols.zip                      → .appxsym (símbolos pra 
 - `libs/ymir-core/CMakeLists.txt`:
   - macro `YMIR_PLATFORM_UWP`;
   - no UWP compila `gpu_shaders_uwp.cpp` no lugar de `gpu_shaders_windows.cpp`;
-  - no UWP não linka `synchronization` nem `dxcompiler`.
+  - no UWP não linka `synchronization` nem `dxcompiler`;
+  - sob `Ymir_FF_HOST_CD_DRIVES` e UWP compila `src/ymir/media/host_cd_uwp.cpp`.
 - `src/ymir/util/virtual_memory.cpp`: `*FromApp` no UWP; `#ifdef WIN32` virou `_WIN32`.
 - `src/ymir/util/thread_name.cpp`:
   - no UWP chama `SetThreadDescription` direto;
@@ -214,7 +218,7 @@ ymir-uwp_<ver>_x64_symbols.zip                      → .appxsym (símbolos pra 
   - links condicionais (discord, curl, Dwmapi);
   - sem `ymir.rc` e sem `WIN32_EXECUTABLE` no UWP;
   - `include(uwp/UWPPackaging.cmake)`.
-- `apps/ymir-sdl3/uwp/` (novo): `UWPPackaging.cmake`, `Package.appxmanifest.in`, `Assets/*.png` (gerados a partir de `res/ymir.png`).
+- `apps/ymir-sdl3/uwp/` (novo): `UWPPackaging.cmake`, `Package.appxmanifest.in`, `build_number.txt`, `Assets/*.png` (tiles e splash transparente).
 - `src/main.cpp`: inclui `SDL_main.h`, cria o argv falso e liga o log em arquivo, tudo só no UWP.
 - `src/winmain.cpp`: desligado no UWP.
 - `src/platform/uwp/uwp_platform.{hpp,cpp}` (novo): log, perfil e pickers.
@@ -235,7 +239,7 @@ ymir-uwp_<ver>_x64_symbols.zip                      → .appxsym (símbolos pra 
 ### Scripts e docs
 - `scripts/uwp/common.ps1`: detecta VS 2026/2022 e acha o pacote gerado.
 - `scripts/uwp/open-vs.ps1`: gera e abre a solution (`out/build/<preset>/Ymir.slnx`) no Visual Studio.
-- `scripts/uwp/build-deps.ps1`, `build.ps1` (`-PackageVersion`), `package.ps1` (zip distribuível),
+- `scripts/uwp/build-deps.ps1`, `build.ps1` (`-PackageVersion`, `-BumpBuild`), `bump-build.ps1`, `package.ps1` (zip distribuível),
   `deploy-xbox.ps1`, `xbox.env.example`.
 - `.github/workflows/uwp.yml`: CI/CD (seção 3.2).
 - `docs/uwp/README.md` (este arquivo) e `docs/uwp/HANDOFF.md`.

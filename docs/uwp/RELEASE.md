@@ -10,18 +10,19 @@ Ymir's upstream version and the port's package revision are separate values:
 
 | Value | Example | Meaning |
 |---|---|---|
-| Ymir version | `0.4.2` | Upstream emulator version from `project(Ymir VERSION ...)` |
-| UWP package version | `0.4.2.1` | Four-part Windows package identity and release artifact version |
-| Port revision | `1` | Fourth package component; shown in the Xbox shell and About page |
+| Ymir version | `0.4.4` | Upstream emulator version from `project(Ymir VERSION ...)` |
+| UWP package version | `0.4.4.1432` | Four-part Windows package identity and release artifact version |
+| Build number | `1432` | Fourth package component, tracked in `apps/ymir-sdl3/uwp/build_number.txt` and shown in the Xbox shell and About page |
 
-Official release tags use `uwp-v<Ymir-version>.<port-revision>`, for example `uwp-v0.4.2.1`. Start the first public
-revision at `1`; increment it for each subsequent UWP release based on the same Ymir version. The CI rejects tags
-whose first three components do not match the checked-out Ymir version. Windows package components must each fit in
-the range 0–65535.
+Official release tags use `uwp-v<Ymir-version>.<build-number>`, for example `uwp-v0.4.4.1432`. Increment the build
+number with `pwsh scripts/uwp/bump-build.ps1` (or `pwsh scripts/uwp/build.ps1 -BumpBuild`, or `-Set <N>` to jump to a
+specific number). CMake watches `apps/ymir-sdl3/uwp/build_number.txt` via `CMAKE_CONFIGURE_DEPENDS`, so the next build
+updates `Package.appxmanifest` and `YMIR_UWP_BUILD_NUMBER` automatically. The CI rejects tags whose first three
+components do not match the checked-out Ymir version. Windows package components must each fit in the range 0–65535.
 
-Untagged CI builds use the GitHub Actions run number as the fourth component. Local packages default to revision `0`;
-they are development/test packages, not official releases. `build.ps1 -Configuration Release` disables Ymir's
-development-build marker so the app reports the upstream version without `-dev`.
+Untagged CI builds and local builds default to `<Ymir-version>.<build_number.txt>` unless `-PackageVersion` is passed
+explicitly. `build.ps1 -Configuration Release` disables Ymir's development-build marker so the app reports the upstream
+version without `-dev`.
 
 ## Release sequence
 
