@@ -426,6 +426,8 @@ add_executable(ymir::ymir-sdl3 ALIAS ymir-sdl3)
 ## Add UWP platform integration
 if (Ymir_PLATFORM_UWP)
     target_sources(ymir-sdl3 PRIVATE
+        src/platform/uwp/boot_monitor.cpp
+        src/platform/uwp/boot_monitor.hpp
         src/platform/uwp/rest_probe.cpp
         src/platform/uwp/rest_probe.hpp
         src/platform/uwp/uwp_platform.cpp
@@ -438,6 +440,8 @@ if (Ymir_PLATFORM_UWP)
         src/platform/uwp/shell/audio_decoders.hpp
         src/platform/uwp/shell/cover_cache.cpp
         src/platform/uwp/shell/cover_cache.hpp
+        src/platform/uwp/shell/disc_watcher.cpp
+        src/platform/uwp/shell/disc_watcher.hpp
         src/platform/uwp/shell/dot_matrix.cpp
         src/platform/uwp/shell/dot_matrix.hpp
         src/platform/uwp/shell/file_system.cpp

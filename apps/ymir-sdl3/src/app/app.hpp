@@ -22,6 +22,7 @@
 #include "services/window_manager_service.hpp"
 
 #if YMIR_PLATFORM_UWP
+    #include <platform/uwp/boot_monitor.hpp>
     #include <platform/uwp/rest_probe.hpp>
     #include <platform/uwp/shell/shell.hpp>
 #endif
@@ -72,6 +73,9 @@ private:
 
     /// @brief Embedded HTTP/1.1 REST diagnostic probe server (port 8765) for live perf/CD/catalog telemetry.
     platform::uwp::RestProbeServer m_restProbe;
+
+    /// @brief Detects whether the game booted, is loading or hung, for the probe server and the log.
+    platform::uwp::BootMonitor m_bootMonitor;
 
     /// @brief True when the gamepad drives the ImGui layer instead of the emulated Saturn.
     ///

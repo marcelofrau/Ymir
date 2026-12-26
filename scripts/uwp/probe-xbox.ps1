@@ -3,9 +3,11 @@
     Queries Ymir's embedded Xbox UWP REST diagnostic & remote-control probe server using `.env`.
 .DESCRIPTION
     Reads `XBOX_IP` and `YMIR_PROBE_PORT` from the repository root `.env` file and queries one or all
-    REST diagnostic endpoints (`/api/health`, `/api/perf`, `/api/pacing`, `/api/audio`, `/api/cd`,
+    REST diagnostic endpoints (`/api/health`, `/api/boot`, `/api/perf`, `/api/pacing`, `/api/audio`, `/api/cd`,
     `/api/cd/probe`, `/api/cd/boot`, `/api/catalog`, `/api/catalog/probe`, `/api/control`, `/api/logs`).
 .EXAMPLE
+    pwsh scripts/uwp/probe-xbox.ps1 -Endpoint boot
+    pwsh scripts/uwp/probe-xbox.ps1 -Endpoint boot -Watch
     pwsh scripts/uwp/probe-xbox.ps1
     pwsh scripts/uwp/probe-xbox.ps1 -Endpoint cd-probe
     pwsh scripts/uwp/probe-xbox.ps1 -Endpoint catalog-probe
@@ -15,7 +17,7 @@
 #>
 [CmdletBinding()]
 param(
-    [ValidateSet('all', 'health', 'perf', 'pacing', 'audio', 'cd', 'cd-probe', 'cd-boot', 'catalog', 'catalog-probe', 'logs', 'reset', 'refresh-catalog', 'control')]
+    [ValidateSet('all', 'health', 'boot', 'perf', 'pacing', 'audio', 'cd', 'cd-probe', 'cd-boot', 'catalog', 'catalog-probe', 'logs', 'reset', 'refresh-catalog', 'control')]
     [string]$Endpoint = 'all',
     [string]$Action = '',
     [int]$Index = 0,
@@ -24,6 +26,9 @@ param(
     [int]$Lines = 150,
     [switch]$Force,
     [switch]$Rescan,
+    # With -Endpoint boot: print one line every 2 seconds for -WatchSec seconds instead of the full report
+    [switch]$Watch,
+    [int]$WatchSec = 90,
     [int]$TimeoutSec = 20
 )
 
@@ -73,15 +78,33 @@ function Invoke-Probe([string]$Method, [string]$Path) {
     Write-Output $resp.Content
 }
 
+function Watch-Boot {
+    $deadline = (Get-Date).AddSeconds($WatchSec)
+    while ((Get-Date) -lt $deadline) {
+        try {
+            $b = Invoke-RestMethod -Uri "${baseUrl}/api/boot" -TimeoutSec 5
+            $pc = if ($b.masterSH2.sampled) { $b.masterSH2.hottest[0].pc } else { '-' }
+            '{0:HH:mm:ss} {1,7:N1}s {2,-16} {3,-15} cd={4} fad={5} sectors={6} errors={7} pc={8} file={9}' -f (Get-Date),
+                $b.secondsSinceReset, $b.verdict, $b.phase, $b.cdblock.status, $b.cdblock.fad, $b.cdblock.sectorsRead,
+                $b.cdblock.readErrors, $pc, $b.cdblock.lastFile
+        } catch {
+            '{0:HH:mm:ss} no answer: {1}' -f (Get-Date), $_.Exception.Message
+        }
+        Start-Sleep -Seconds 2
+    }
+}
+
 switch ($Endpoint) {
     'all' {
         Invoke-Probe 'GET' '/api/health'
+        Invoke-Probe 'GET' '/api/boot'
         Invoke-Probe 'GET' '/api/pacing'
         Invoke-Probe 'GET' '/api/audio'
         Invoke-Probe 'GET' '/api/cd'
         Invoke-Probe 'GET' '/api/catalog'
     }
     'health'        { Invoke-Probe 'GET' '/api/health' }
+    'boot'          { if ($Watch) { Watch-Boot } else { Invoke-Probe 'GET' '/api/boot' } }
     'perf'          { Invoke-Probe 'GET' '/api/perf' }
     'pacing'        { Invoke-Probe 'GET' '/api/pacing' }
     'audio'         { Invoke-Probe 'GET' '/api/audio' }

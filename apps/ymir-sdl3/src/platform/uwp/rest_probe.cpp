@@ -163,6 +163,11 @@ void RestProbeServer::SetCallbacks(HealthCallback healthCb, CatalogSnapshotCallb
     m_controlCb = std::move(controlCb);
 }
 
+void RestProbeServer::SetBootCallback(BootCallback bootCb) {
+    std::scoped_lock lk{m_cbMutex};
+    m_bootCb = std::move(bootCb);
+}
+
 bool RestProbeServer::Start(uint16_t port) {
     if (m_port.load(std::memory_order_relaxed) != 0) {
         return true;
@@ -414,6 +419,18 @@ void RestProbeServer::DispatchRequest(const std::string &method, const std::stri
             outBody = BuildHealthJson().dump(2);
             return;
         }
+        if (method == "GET" && path == "/api/boot") {
+            BootCallback cb;
+            {
+                std::scoped_lock lk{m_cbMutex};
+                cb = m_bootCb;
+            }
+            nlohmann::json report = cb ? cb() : nlohmann::json{{"error", "boot_callback_unavailable"}};
+            report["build"] = YMIR_UWP_BUILD_NUMBER;
+            // File names come from the disc and may not be valid UTF-8
+            outBody = report.dump(2, ' ', false, nlohmann::json::error_handler_t::replace);
+            return;
+        }
         if (method == "GET" && path == "/api/perf") {
             outBody = BuildPerfJson().dump(2);
             return;
@@ -568,6 +585,7 @@ nlohmann::json RestProbeServer::BuildIndexJson() const {
         {"endpoints",
          {
              {"GET /api/health", "App status, version, active disc/BIOS, screen mode"},
+             {"GET /api/boot", "Whether the game booted, is loading or hung, where, and the evidence"},
              {"GET /api/perf", "Unified live performance snapshot (speed, VDP, pacing, audio)"},
              {"GET /api/pacing", "Detailed GUI, Present(), and emulator RunFrame() frame-time percentiles and stutters"},
              {"GET /api/audio", "XAudio2 ring buffer fill %, underruns, overruns, sample rate and mute/silent state"},

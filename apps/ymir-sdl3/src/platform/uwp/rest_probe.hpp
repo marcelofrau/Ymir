@@ -89,6 +89,7 @@ public:
     using CatalogSnapshotCallback = std::function<nlohmann::json()>;
     using CatalogRefreshCallback = std::function<nlohmann::json(bool forceCovers, bool rescanLibrary)>;
     using CatalogProbeCallback = std::function<nlohmann::json()>;
+    using BootCallback = std::function<nlohmann::json()>;
     using ControlCallback = std::function<nlohmann::json(const std::string &action, int index)>;
 
     RestProbeServer();
@@ -101,6 +102,9 @@ public:
     void SetCallbacks(HealthCallback healthCb, CatalogSnapshotCallback catalogSnapCb,
                       CatalogRefreshCallback catalogRefreshCb, CatalogProbeCallback catalogProbeCb = {},
                       ControlCallback controlCb = {});
+
+    /// @brief Registers the callback that builds the `/api/boot` report. Must be set before starting.
+    void SetBootCallback(BootCallback bootCb);
 
     /// @brief Starts listening on the fixed TCP port (default 8765).
     bool Start(uint16_t port = 8765);
@@ -155,6 +159,7 @@ private:
     CatalogRefreshCallback m_catalogRefreshCb;
     CatalogProbeCallback m_catalogProbeCb;
     ControlCallback m_controlCb;
+    BootCallback m_bootCb;
 
     mutable std::mutex m_perfMutex;
     PerfSnapshot m_perf{};

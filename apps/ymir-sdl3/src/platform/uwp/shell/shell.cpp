@@ -611,10 +611,13 @@ void Shell::ProcessPickerLoad() {
 }
 
 void Shell::OpenLoadDisc() {
-    m_opticalBooting = false;
-    m_opticalStatusMessage.clear();
-    m_opticalStatusIsError = false;
-    StartOpticalDriveScan();
+    // Reopening the menu while the drive is still being opened must not allow a second request, nor start a scan that
+    // would wait for the first one
+    if (!m_opticalBooting) {
+        m_opticalStatusMessage.clear();
+        m_opticalStatusIsError = false;
+        StartOpticalDriveScan();
+    }
     m_overlay.Push(BuildLoadDiscScreen());
 }
 
@@ -721,14 +724,6 @@ void Shell::ProcessOpticalDriveResult() {
         }
         m_marquee.Post("No disc in optical drive");
         break;
-    case HostDriveStatus::TrayOpen:
-        m_opticalStatusMessage = result->detail;
-        m_opticalStatusIsError = true;
-        for (auto &drive : m_opticalDrives) {
-            drive.state = ymir::media::DriveState::TrayOpen;
-        }
-        m_marquee.Post("Optical drive tray is open");
-        break;
     case HostDriveStatus::OpenFailed:
         m_opticalStatusMessage = result->detail;
         m_opticalStatusIsError = true;
@@ -739,6 +734,44 @@ void Shell::ProcessOpticalDriveResult() {
     if (m_overlay.TopScreenTitle() == "LOAD DISC") {
         m_overlay.Replace(BuildLoadDiscScreen(), false);
     }
+}
+
+void Shell::ProcessDetectedDisc() {
+#if Ymir_FF_HOST_CD_DRIVES
+    // Leave the drive to the emulator while a game is open or about to be
+    m_discWatcher.SetEnabled(m_screen == Screen::Home && !m_opticalBooting && !m_launchingDisc);
+
+    if (!m_discWatcher.TakeChange(m_detectedDisc)) {
+        return;
+    }
+
+    ymir::media::DriveState state = ymir::media::DriveState::MediaPresent;
+    switch (m_detectedDisc.kind) {
+    case DetectedDisc::Kind::None: state = ymir::media::DriveState::NoDisc; break;
+    case DetectedDisc::Kind::Saturn: {
+        const std::string areas = DiscAreasToString(m_detectedDisc.areas);
+        devlog::info<grp::shell>("Disc detected in the optical drive: {} [{}]", m_detectedDisc.title, areas);
+        m_marquee.Post(areas.empty() ? "Disc detected: " + m_detectedDisc.title
+                                     : fmt::format("Disc detected: {} ({})", m_detectedDisc.title, areas));
+        break;
+    }
+    case DetectedDisc::Kind::NotSaturn:
+        devlog::info<grp::shell>("The disc in the optical drive is not a Saturn disc");
+        m_marquee.Post("The disc in the drive is not a Sega Saturn disc");
+        break;
+    }
+
+    if (m_opticalDrives.size() == 1) {
+        m_opticalDrives.front().state = state;
+    }
+    if (!m_opticalBooting && state == ymir::media::DriveState::MediaPresent) {
+        m_opticalStatusMessage.clear(); // an earlier "no disc" error no longer applies
+        m_opticalStatusIsError = false;
+    }
+    if (m_overlay.TopScreenTitle() == "LOAD DISC") {
+        m_overlay.Replace(BuildLoadDiscScreen(), false);
+    }
+#endif
 }
 
 void Shell::BootPhysicalDisc(const std::string &drivePath, const std::string &displayName) {
@@ -911,9 +944,13 @@ void Shell::RefreshLibrary() {
     m_wasScanning = scanning;
 
     // Recent discs, newest first, with the library's title when the disc is known. The list is updated by the
-    // emulator thread when a disc loads, hence the lock
+    // emulator thread when a disc loads, hence the lock. Skip the refresh if it is busy, for instance opening the
+    // optical drive, which can take many seconds
+    std::unique_lock lock{m_context.locks.disc, std::try_to_lock};
+    if (!lock.owns_lock()) {
+        return;
+    }
     m_recent.clear();
-    std::unique_lock lock{m_context.locks.disc};
     for (const std::filesystem::path &path : m_context.state.recentDiscs) {
         auto it =
             std::find_if(m_games.begin(), m_games.end(), [&](const GameEntry &game) { return game.path == path; });
@@ -943,13 +980,18 @@ HomeModel Shell::BuildHomeModel(bool inputEnabled) {
     model.inputEnabled = inputEnabled;
     model.covers = m_covers.get();
 
-    std::unique_lock lock{m_context.locks.disc};
-    const ymir::media::CDInterface &cdif = m_context.saturn.GetCDInterface();
-    if (cdif.HasDisc()) {
-        const ymir::media::SaturnHeader &header = cdif.GetDiscHeader();
-        model.discTitle =
-            header.gameTitle.empty() ? std::string{"Unnamed game"} : ::util::TranslateSaturnString(header.gameTitle);
+    // The emulator thread holds this lock while it opens the optical drive, which can take many seconds. Keep the last
+    // known title instead of freezing the interface.
+    if (std::unique_lock lock{m_context.locks.disc, std::try_to_lock}; lock.owns_lock()) {
+        m_homeDiscTitle.clear();
+        const ymir::media::CDInterface &cdif = m_context.saturn.GetCDInterface();
+        if (cdif.HasDisc()) {
+            const ymir::media::SaturnHeader &header = cdif.GetDiscHeader();
+            m_homeDiscTitle = header.gameTitle.empty() ? std::string{"Unnamed game"}
+                                                       : ::util::TranslateSaturnString(header.gameTitle);
+        }
     }
+    model.discTitle = m_homeDiscTitle;
     return model;
 }
 
@@ -981,6 +1023,7 @@ void Shell::Draw() {
     ProcessPickerLoad();
     ProcessOpticalDriveScan();
     ProcessOpticalDriveResult();
+    ProcessDetectedDisc();
     if (m_pendingProbeRescan.exchange(false, std::memory_order_acq_rel)) {
         StartLibraryScan();
     }
@@ -1223,13 +1266,23 @@ void Shell::UpdateMarquee(const DrawContext &ctx, const HomeModel &model) {
     }
 
     const std::string tray = model.biosMissing         ? std::string{"No BIOS: choose one below to get started"}
-                             : model.discTitle.empty() ? std::string{"No disc in the tray"}
+                             : model.discTitle.empty() ? std::string{"No disc inserted"}
                                                        : "Disc: " + model.discTitle;
     // The idle texts are rebuilt when what they describe changes: the tray, the library size or the music
-    const std::string idleKey = fmt::format("{}|{}|{}", tray, m_games.size(), m_music.TrackCount());
+    const std::string inserted =
+        m_detectedDisc.kind == DetectedDisc::Kind::Saturn && m_detectedDisc.title != model.discTitle
+            ? "In the drive: " + m_detectedDisc.title
+            : std::string{};
+    const std::string idleKey = fmt::format("{}|{}|{}|{}", tray, inserted, m_games.size(), m_music.TrackCount());
     if (idleKey != m_idleTray) {
         m_idleTray = idleKey;
         std::vector<std::string> idle{tray};
+        if (!inserted.empty()) {
+            if (model.discTitle.empty() && !model.biosMissing) {
+                idle.clear(); // "No disc inserted" would contradict it
+            }
+            idle.push_back(inserted);
+        }
         if (m_games.empty()) {
             idle.emplace_back("Press X to add the folder with your disc images");
         } else {

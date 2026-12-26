@@ -123,6 +123,9 @@
 
 #include <util/os_exception_handler.hpp>
 #include <util/os_features.hpp>
+#if YMIR_PLATFORM_UWP
+    #include <util/regions.hpp>
+#endif
 #include <util/std_lib.hpp>
 
 #if YMIR_PLATFORM_UWP
@@ -1307,6 +1310,8 @@ void App::RunEmulator() {
         },
         [this]() { return m_shell.RunCatalogProbeJson(); },
         [this](const std::string &action, int index) { return m_shell.EnqueueRemoteControl(action, index); });
+    m_restProbe.SetBootCallback(
+        [this]() { return m_bootMonitor.BuildJson(*m_context.saturn.instance, m_context.paused); });
     m_restProbe.Start(8765);
     m_shell.SetRestProbeEndpoint(m_restProbe.DisplayEndpoint());
     util::ScopeGuard sgRestProbe{[this] { m_restProbe.Stop(); }};
@@ -2526,6 +2531,7 @@ void App::RunEmulator() {
         static uint64 uwpTotalAudioOverruns = 0;
         const double uwpFrameMs = std::chrono::duration<double, std::milli>(timeDelta).count();
         m_restProbe.RecordFrameTimeMs(uwpFrameMs);
+        m_bootMonitor.OnGuiFrame();
         if (uwpFrameMs > uwpMaxFrameMs) {
             uwpMaxFrameMs = uwpFrameMs;
         }
@@ -4317,7 +4323,7 @@ void App::EmulatorThread() {
                         const auto &cdif = m_context.saturn.instance->GetCDInterface();
                         driveState = cdif.GetDriveState();
                         if (driveState != ymir::media::DriveState::MediaPresent) {
-                            // Do not leave the Saturn attached to an empty/open drive; report the exact state back
+                            // Do not leave the Saturn attached to an empty drive; report the exact state back
                             // to the Xbox shell so the user sees a clear prompt to insert a disc.
                             m_context.saturn.instance->EjectDisc();
                             m_context.state.loadedDiscDrivePath.clear();
@@ -4340,11 +4346,6 @@ void App::EmulatorThread() {
                         "Could not open the optical drive. Make sure a disc drive is available and try again.";
                     m_context.DisplayMessage("Could not open optical drive");
                     m_shell.OnHostDriveResult(HostDriveStatus::OpenFailed, msg);
-                } else if (driveState == ymir::media::DriveState::TrayOpen) {
-                    const std::string msg =
-                        "The optical drive tray is open. Insert a Sega Saturn disc, close the tray, and try again.";
-                    m_context.DisplayMessage("Optical drive tray is open");
-                    m_shell.OnHostDriveResult(HostDriveStatus::TrayOpen, msg);
                 } else if (driveState != ymir::media::DriveState::MediaPresent) {
                     const std::string msg =
                         "No disc detected in the optical drive. Insert a Sega Saturn CD, wait a moment for spin-up, "
@@ -4385,6 +4386,11 @@ void App::EmulatorThread() {
                     m_context.DisplayMessage(discTitle.empty()
                                                  ? std::string{"Booting CD from optical drive"}
                                                  : fmt::format("Booting {} from optical drive", discTitle));
+                    const auto region = static_cast<ymir::core::config::sys::Region>(
+                        m_context.saturn.instance->SMPC.GetAreaCode());
+                    m_context.DisplayMessage(fmt::format(
+                        "Console region: {}{}", util::RegionToString(region),
+                        m_context.saturn.GetConfiguration().system.autodetectRegion ? ", from the disc" : ""));
                 }
 #else
                 // LoadDiscImage locks the disc mutex
@@ -4474,10 +4480,12 @@ void App::EmulatorThread() {
 
             if (doRunFrame) [[likely]] {
 #if YMIR_PLATFORM_UWP
+                m_bootMonitor.BeginFrame();
                 const auto uwpEmuStart = std::chrono::steady_clock::now();
                 m_context.saturn.instance->RunFrame();
                 m_restProbe.RecordEmuFrameTimeMs(
                     std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - uwpEmuStart).count());
+                m_bootMonitor.EndFrame(*m_context.saturn.instance);
 #else
                 m_context.saturn.instance->RunFrame();
 #endif

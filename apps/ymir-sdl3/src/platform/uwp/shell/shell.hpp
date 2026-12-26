@@ -30,6 +30,7 @@ Only compiled when YMIR_PLATFORM_UWP is set.
 #include <platform/uwp/shell/game_library.hpp>
 #include <platform/uwp/shell/layout.hpp>
 #include <platform/uwp/shell/marquee.hpp>
+#include <platform/uwp/shell/disc_watcher.hpp>
 #include <platform/uwp/shell/music_player.hpp>
 #include <platform/uwp/shell/overlay.hpp>
 #include <platform/uwp/shell/screens/home_screen.hpp>
@@ -107,7 +108,6 @@ public:
     enum class HostDriveStatus {
         Booted,     // disc present and Saturn reset to boot it
         NoDisc,     // optical drive opened, but no disc is inserted
-        TrayOpen,   // optical drive tray is open
         OpenFailed, // optical drive could not be opened or timed out
     };
 
@@ -178,6 +178,7 @@ private:
     void StartOpticalDriveScan();
     void ProcessOpticalDriveScan();
     void ProcessOpticalDriveResult();
+    void ProcessDetectedDisc();
     void BootPhysicalDisc(const std::string &drivePath, const std::string &displayName);
     void OpenBiosPicker();
     void ProcessPickedBios();
@@ -290,6 +291,12 @@ private:
     std::vector<OpticalDriveEntry> m_opticalDrives;
     bool m_opticalScanning = false;
     bool m_opticalBooting = false;
+
+    DiscWatcher m_discWatcher;
+    DetectedDisc m_detectedDisc; // latest disc reported by the watcher
+
+    /// @brief Title of the current disc, kept for when the emulator thread is busy opening a drive.
+    std::string m_homeDiscTitle;
     std::string m_opticalStatusMessage;
     bool m_opticalStatusIsError = false;
 

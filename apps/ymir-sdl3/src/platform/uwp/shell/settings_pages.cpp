@@ -797,17 +797,25 @@ OverlayScreen Shell::BuildLoadDiscScreen() {
                 badge = "DISC READY";
                 help = "Disc detected in the optical drive. Press A to boot it on the Sega Saturn.";
                 iconColor = IM_COL32(60, 235, 145, 255);
+                if (m_opticalDrives.size() == 1 && m_detectedDisc.kind == DetectedDisc::Kind::Saturn) {
+                    const std::string areas = DiscAreasToString(m_detectedDisc.areas);
+                    help = areas.empty() ? fmt::format("{}. Press A to boot it.", m_detectedDisc.title)
+                                         : fmt::format("{} - disc region: {}. {}Press A to boot it.",
+                                                       m_detectedDisc.title, areas,
+                                                       m_context.saturn.GetConfiguration().system.autodetectRegion
+                                                           ? "The console region is set automatically. "
+                                                           : "");
+                } else if (m_opticalDrives.size() == 1 && m_detectedDisc.kind == DetectedDisc::Kind::NotSaturn) {
+                    badge = "NOT SATURN";
+                    help = "The disc in the drive does not look like a Sega Saturn disc. Press A to try it anyway.";
+                    iconColor = IM_COL32(255, 185, 70, 255);
+                }
                 break;
             case ymir::media::DriveState::NoDisc:
                 badge = "NO DISC";
                 help = "No disc detected in the drive. Insert a Sega Saturn CD, wait a moment for spin-up, and press "
                        "A to try booting.";
                 iconColor = IM_COL32(255, 185, 70, 255);
-                break;
-            case ymir::media::DriveState::TrayOpen:
-                badge = "TRAY OPEN";
-                help = "The optical drive tray is open. Close the tray with a Sega Saturn disc inserted and press A.";
-                iconColor = IM_COL32(255, 165, 70, 255);
                 break;
             default:
                 badge = "CHECK / BOOT";
@@ -831,7 +839,7 @@ OverlayScreen Shell::BuildLoadDiscScreen() {
     if (!m_opticalBooting && !m_opticalScanning) {
         OverlayRow refreshRow = OverlayRow::Action(
             "Refresh Optical Drive",
-            "Re-check the Xbox optical drive after inserting, swapping, or closing the tray on a physical CD.",
+            "Re-check the Xbox optical drive after inserting or swapping a physical CD.",
             [this] {
                 m_opticalStatusMessage.clear();
                 m_opticalStatusIsError = false;
