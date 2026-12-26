@@ -427,3 +427,30 @@ off by the TV.
 
 Upload PNGs and a `theme.toml` to `<profile>/shell-theme/` with the Device Portal and restart the app; they override
 the embedded ones. The asset ids and rules are in [shell/ASSETS.md](shell/ASSETS.md).
+
+## 11. Did it boot, is it loading, or did it hang?
+
+Open the game on the Xbox and query the probe from the PC. Nothing has to be enabled in the app:
+
+```powershell
+pwsh scripts/uwp/probe-xbox.ps1 -Endpoint boot          # full report
+pwsh scripts/uwp/probe-xbox.ps1 -Endpoint boot -Watch   # one line every 2 s, for 90 s (-WatchSec)
+```
+
+| `verdict` | Meaning |
+|---|---|
+| `running` | The game started and is active |
+| `booting` / `loading` | In the BIOS / reading the disc |
+| `loading_too_long` | Over a minute reading the disc with a static screen |
+| `static_screen` | Static for 10 s, but still reading the controller: waiting for input, or a partial hang. Press Start and query again |
+| `hung` | Static for 10 s, with no disc or controller reads |
+| `disc_read_error` / `seek_stuck` | The disc could not be read / the drive never finished seeking |
+| `emulator_frozen` / `interface_frozen` | The emulator or the app itself is stuck |
+| `emulator_busy` | Outside of emulation, e.g. opening the drive |
+| `not_started` / `no_disc` / `paused` | As named |
+
+`phase` tells how far it got (`bios`, `loading_program`, `game`). `cdblock` has the file, position, errors and latest
+commands; `masterSH2` has where the CPU is and the opcodes around it; `timeline` has what happened since the reset.
+
+Limits: `phase` is inferred from the program counter and the sectors read. A hang with a moving screen or music shows as
+`running`. With low-level CD block emulation the CD values are not available.

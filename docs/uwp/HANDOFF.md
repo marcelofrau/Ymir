@@ -17,12 +17,13 @@
 > | **File picker** | Shell tem navegador próprio com drives, pastas e filtros de imagem/BIOS. Enumeração de drives e pastas agora roda em background com estado de carregamento; compilado em 2026-10-24, falta validar responsividade no Xbox. Os diálogos da GUI desktop continuam separados |
 > | **Emulação de verdade** | ✅ **Validada em hardware real a 60 fps (`Release`/`RelWithDebInfo`), incluindo CD físico de Saturn com áudio Redbook!** Testados: BIOS US v1.00, *Sonic Jam* (`.cue`), *Road Rash* (`.chd`), *Sega Rally Championship Plus* (`.cue`), *Sonic R* (`.cue`) e ***Sonic R* em CD físico** direto do drive óptico `PLDS DG-6M5S` (com Redbook CD-DA Tracks 2/3/5/6 confirmado pelo usuário, `99.98%` hit-rate, `4.78x` = `823.9 KB/s`, `60 fps`) |
 > | **Última validação da emulação** | **2026-12-25 (build `0.4.4.1433`)** — *Sonic R* em CD físico validado ao vivo em gameplay com áudio Redbook CD-DA confirmado (`peakInput16=31651`, `peakExts16=31651`, `2.388` setores CDDA, `slot16/17Level=6`, `0` underruns XAudio2) a `60 fps` (`100.1%`, `vdp2=60fps`, `gui=59.94fps`, `gui p99=16.94ms`, `present p99=16.37ms`, `emu p99=16.70ms`). Drive óptico: `99.98%` hit-rate (`804` LRU + `4.354` prefetch hits, apenas `1` sync miss em `24.3 MB` lidos), `823.9 KB/s` (`4.78x`), `avgReadCdMs=66.77ms`, `0` erros SCSI em `519` comandos. Probe 1 vs 24 setores provou igualdade bit-a-bit em dados (`LBA 28`, `24/24`) e áudio CD-DA (`LBA 7345`). Catálogo: `18/18` capas e descrições prontas (`skippedFiles=0`). Servidor REST probe (`Winsock2`, porta fixa `8765`) 100% operacional |
-> | **Versão / Build number** | Base upstream **0.4.4** (`e12c8689`) + build number rastreado em `apps/ymir-sdl3/uwp/build_number.txt` (atualmente **`1434`** → pacote **`0.4.4.1434`**). Script `scripts/uwp/bump-build.ps1` (ou `build.ps1 -BumpBuild`) incrementa o build; Shell exibe `v0.4.4 build 1434` |
+> | **Versão / Build number** | Base upstream **0.4.4** (`e12c8689`) + build number em `apps/ymir-sdl3/uwp/build_number.txt` (atualmente **`1440`** → pacote **`0.4.4.1440`**). **`build.ps1` incrementa sozinho a cada build** (volta atrás se falhar; `-NoBump` mantém) e guarda só os 2 últimos pacotes por configuração; `package.ps1` faz o mesmo em `out/dist`. F5 no VS não incrementa |
 > | **Primeira release** | Publicada em 2026-10-24: [Ymir UWP 0.4.2.1](https://github.com/marcelofrau/Ymir/releases/tag/uwp-v0.4.2.1). CI run `40088545710` verde; inclui ZIP principal, símbolos e notas em inglês. O ZIP inclui `Microsoft.VCLibs.x64.14.00.appx` em `Dependencies/x64/`; SHA-256: `675334878027bde884927b723e9c7864e910e7633acd97ce41bc3cdcc3ff2b83` |
-> | **Próximo teste do usuário** | Pacote distributable `0.4.4.1434` gerado em `out/dist/` (`ymir-uwp_0.4.4.1434_x64.zip` + symbols) + release notes em `docs/uwp/releases/RELEASE_NOTES_0.4.4.1434.md`. FPS OSD agora vem desligado por padrão. Aguardando instrução do usuário para commit/push/tag/publicação da release |
-> | **HEAD** | `main` / `origin/main` sincronizado com `upstream/main` (`e12c8689`, v0.4.4), com alterações locais não commitadas (build `1433`: splash 200%, menu `LOAD DISC`, otimização/fixes do drive óptico `HostCDDevice`, servidor REST Winsock2 porta fixa `8765` + `probe-xbox.ps1`, overhaul de `CoverCache`/`GameLibrary`) |
+> | **Próximo teste do usuário** | Nenhum bloqueante. Ainda sem teste: CD block LLE com CD físico e build desktop completo |
+> | **HEAD** | `main`, tag `uwp-v0.4.4.1440` (release de bugfix do CD físico) |
+> | **Problema aberto** | Trava no logo da SEGA por CD físico relatada por um usuário na `1434`. Causa mais provável corrigida (D35) e cerca de 10 jogos OK no Xbox do usuário; **falta a confirmação de quem relatou**. Se persistir, pedir o `ymir-uwp.log` (linhas `[Ymir boot]`) |
 >
-> **Última atualização deste bloco:** 2026-12-25, agente Antigravity (desligado FPS OSD por padrão em `settings.cpp`, incrementado build para **`0.4.4.1434`**, gerado pacote distributable em `out/dist/` e redigidas release notes completas em `docs/uwp/releases/RELEASE_NOTES_0.4.4.1434.md` cobrindo todas as novidades UWP + upstream v0.4.2..v0.4.4).
+> **Última atualização deste bloco:** 2026-12-26, agente OpenCode (robustez do boot por CD físico; corrida de seek D35; diagnóstico de boot `/api/boot` (D36); detecção de disco inserido (D37); build number automático, agora `1440`; limpeza de pacotes antigos).
 >
 > ---
 >
@@ -1801,6 +1802,107 @@ com `platform: !uwp` do fork).
 
 ---
 
+### Entrada do agente OpenCode — 2026-12-26 (trava no logo da SEGA com CD físico)
+
+**Relato:** um usuário da release `0.4.4.1434` ainda trava no logo da SEGA. A corrida de `Emplace()` corrigida em
+`e177219a` já está nessa release, então a causa é outra. Não temos log nem o nome do disco dele.
+
+**Defeitos encontrados no código (todos sob `#if YMIR_PLATFORM_UWP`):**
+1. TOC, header e filesystem eram lidos uma única vez, sem retry. Uma unit attention ou o drive ainda girando deixava o
+   disco sem filesystem. Pelo código, a BIOS ainda lê os setores de boot por FAD, mas o jogo não carrega por arquivo.
+2. Faixa de dados com o bit "cópia permitida" (`0x61`) era recusada: o core só aceita `0x41`. Agora é normalizada.
+3. Falha de leitura de setor não tinha retry suficiente, e o CD block HLE fica em `Error` para sempre.
+4. Um único poll "sem disco" apagava TOC e filesystem. Agora precisa persistir (~1 s).
+5. `IsSeekDone()` dependia de `PollDriveState()`, que o CD block pula com resposta de comando pendente.
+6. Posição no lead-out e no último setor da última faixa vinha errada; leitura abaixo do FAD 150 gerava LBA inválido.
+
+**Provado:** harness temporário no PC (fora do repo) com o `HostCDDevice` real e um drive falso com falhas injetadas:
+release `1434` falha 9 de 13 verificações; com a correção, 13 de 13 passam. Build UWP Release com exit 0.
+
+**Não provado:** nada foi executado no Xbox, e não se sabe qual dos defeitos atinge o usuário. O build desktop não foi
+rodado.
+
+**Cache:** avaliado a pedido do usuário e não alterado. Já há LRU de 8192 setores + prefetch de 256, com 99,98% de acerto.
+
+---
+
+### Entrada do agente OpenCode — 2026-12-26 (2ª: build number automático e limpeza de pacotes)
+
+- `build.ps1`: incrementa `build_number.txt` a cada build e restaura se falhar. Não incrementa com `-NoBump`,
+  `-PackageVersion` ou no GitHub Actions. O switch `-BumpBuild` foi removido.
+- Limpeza (`Remove-YmirUwpOldArtifacts` em `common.ps1`): mantém as 2 últimas versões por configuração em `AppPackages`,
+  `Symbols` e `out/dist`. Só toca em nomes versionados; o cache de compilação não é apagado.
+- `UWPPackaging.cmake`: `YMIR_UWP_BUILD_NUMBER` agora é definido só nos 4 arquivos que o usam. **Um arquivo novo que use a
+  macro precisa entrar nessa lista.**
+- **Verificado:** build Release `1434 -> 1435` com exit 0, pacotes `1432`/`1433` apagados, falha simulada restaurou o
+  número. O pacote `0.4.4.1435` contém a correção do CD físico; **não testado no Xbox**.
+
+---
+
+### Entrada do agente OpenCode — 2026-12-26 (3ª: revisão geral do boot por CD, corrida de seek)
+
+**Achado principal (D35):** o CD block HLE espera 5 ticks pelo seek. Se o worker do drive está ocupado com um lote de
+prefetch (67-127 ms), a contagem zera e a leitura começa na posição **antiga**, pois `SetupFilePlayback` não atualiza
+`m_status.frameAddress`. O jogo recebe setores errados. Depende do momento e nunca ocorre com imagem. Pode explicar também
+o caso do `0.BIN` parado em `PC = 06003354` da 5ª entrada de 2026-12-25 (**hipótese, não verificada**).
+
+**Também corrigido (UWP):**
+- `CDBlock::Reset`: zera `m_busyDelay` (nunca era inicializado) e `m_seekTicks`; o hard reset descarta o diretório atual
+  do disco anterior.
+- `PollDriveStateImpl`: uma janela rara podia anunciar o disco antes de copiar o filesystem, que ficava vazio.
+- Hit no LRU agora libera a cópia do prefetch; as sobras podiam encher o cache e parar a leitura antecipada.
+- Shell: a interface não congela mais esperando `locks.disc` enquanto o drive abre, e reabrir `LOAD DISC` não permite um
+  segundo pedido de boot.
+
+**Provado no PC (harness fora do repo):** core completo + drive falso, 48 execuções por versão: 12 falhas sem a correção de
+seek, 0 com ela. Os 13 testes do `HostCDDevice` seguem passando. Build UWP Release OK.
+
+**Não provado:** nada rodou no Xbox; as mudanças da Shell só foram compiladas; o build desktop não foi rodado. O modo CD
+block LLE não foi testado.
+
+---
+
+### Entrada do agente OpenCode — 2026-12-26 (4ª: diagnóstico de boot pelo probe)
+
+- **`GET /api/boot`** (D36): diz se o jogo bootou, está carregando ou travou, em que fase, e mostra as evidências (arquivo e
+  posição no CD, erros, últimos comandos, PC das SH-2, linha do tempo). Uso e significado dos vereditos: `TESTING.md` §11.
+- `probe-xbox.ps1 -Endpoint boot`, com `-Watch` para acompanhar ao vivo.
+- Problemas e mudanças de fase também vão para o `ymir-uwp.log` com o prefixo `[Ymir boot]`: **serve para usuários remotos**.
+- Core (só UWP): contadores em `CDBlock::Diagnostics` e no `SMPC`, e acesso de leitura à memória de vídeo no `VDP::Probe`.
+- **Erro no caminho:** um `sleep` por amostra de PC levava 2,5 s em vez de 0,25 s e gerava falso `interface_frozen`.
+- **Verificado no PC:** 13 situações com o core completo e drive falso, todas com o veredito certo. O programa de teste é
+  sintético, **nenhum jogo ou BIOS real foi usado**. Build Release `0.4.4.1438` OK. **Não testado no Xbox**, nem desktop.
+
+---
+
+### Entrada do agente OpenCode — 2026-12-26 (5ª: primeiro teste no Xbox, bandeja e detecção de disco)
+
+**Xbox, build `1438`, CD físico:** *MYST (U)* e *Sega Rally Championship Plus* deram boot (relato do usuário e
+`/api/boot`): fase `game` em 7,8 s, 0 erros de leitura e 0 comandos rejeitados. É um boot de cada; **falta repetir**, porque a corrida D35 é
+intermitente, e falta a confirmação do usuário que relatou a trava. O `/api/boot` funcionou no console.
+
+**Achados ao vivo:** o drive `PLDS DG-6M5S` rejeita `READ(10)` (5/20/00), cerca de 140 falhas por boot com fallback correto; e
+liga o bit "tray open" sem ter bandeja.
+
+**Mudanças (D37, builds `1439`/`1440`):**
+- Mensagens de bandeja removidas; um disco ainda sendo puxado recebe até 3 s de tolerância. `READ(10)` só é tentado uma vez.
+- `DiscWatcher`: na Home, avisa o disco inserido com título e regiões, e atualiza o `LOAD DISC`. Não dá boot sozinho.
+- Ao dar boot, mostra a região escolhida. A detecção de região pelo disco já existia.
+
+**Verificado no PC:** 17/17 do `HostCDDevice`, 8/8 do detector e 5/5 de região (J, U, E, JT, JTUE), com drive falso. Build Release
+`0.4.4.1440` OK. **O `1440` não rodou no Xbox**; a interface só foi compilada; desktop não testado.
+
+---
+
+### Entrada do agente OpenCode — 2026-12-26 (6ª: release `0.4.4.1440`)
+
+- O usuário testou cerca de 10 jogos no Xbox, sem falha de boot nem engasgo, e pediu a release. Ele não informou o número do
+  build usado nem a lista de jogos; o último build confirmado pelo probe foi o `1438`.
+- Release de bugfix `uwp-v0.4.4.1440`; notas em `docs/uwp/releases/RELEASE_NOTES_0.4.4.1440.md`.
+- Desktop: só checagem de sintaxe dos arquivos alterados do core com `YMIR_PLATFORM_UWP=0`; build completo e testes não rodados.
+
+---
+
 ## 1. Estado atual (o que ja esta pronto e validado)
 
 Validado na máquina de origem em 2026-10-20 (VS Build Tools 2026 18.x, MSVC 14.51, Windows SDK 10.0.26100, CMake 4.3.2):
@@ -2255,6 +2357,10 @@ Escolha **uma** das opções:
 | 2026-12-25 | Fix timeout CD 15 s + `StreamSocketListener` + probes ativos/controle + fix `CoverCache` | OK (build Release `0.4.4.1432`); teste Xbox pendente | Timeout de `HostCDDevice` ampliado para 15 s no UWP; `RestProbeServer` migrado para `StreamSocketListener` WinRT com `/api/cd/probe`, `/api/cd/boot`, `/api/catalog/probe` e `/api/control`; `CoverCache` com `m_indexInitMutex`, `HttpProductInfoHeaderValue` seguro e I/O `*FromApp`; `GameLibrary` expondo `skippedFiles` no `/api/catalog` |
 | 2026-12-25 | Validação ao vivo no Xbox (`0.4.4.1433`): REST Winsock2 `:8765`, catálogo `18/18` e CD físico *Sonic R* com Redbook CD-DA a `60 fps` | **OK (hardware real)** | Winsock2 porta fixa `8765` + bump `1433` validado; `18/18` covers/descrições (`raw.githubusercontent.com` primário); corrigidos data race em `SectorPrefetchCache::Put` e fila de `WakeUp`/miss batch 24 setores; *Sonic R* em CD físico validado com Redbook CD-DA (`peak=31651`, `0` underruns XAudio2), `99.98%` hit-rate, `823.9 KB/s` (`4.78x`), `0` erros SCSI em `24.3 MB` e `60 fps` (`p99=16.94 ms`) |
 | 2026-12-25 | Filtros Sharp/Nearest/Bilinear + shader CRT single-pass DXIL + fix de ring buffer & XAudio2 DRC | OK (build Release `0.4.4.1433`); teste Xbox pendente | `crt_ps.hlsl` compilado em DXIL + `Settings > VIDEO` em `shell.toml`; corrigido `FillFrames()` sem checagem de `m_writePos` + buffer `4096` frames + chunks `256` + `SetFrequencyRatio()` DRC; aguardando F5 no Xbox |
+| 2026-12-26 | Robustez do boot por CD físico (retry, spin-up, bits de controle do TOC, poll estável, seek) | OK (build Release); teste Xbox pendente | Harness com drive falso: `1434` falha 9/13, corrigido passa 13/13; ver §0.1 e D34 |
+| 2026-12-26 | Corrida de seek no CD block HLE (D35) + revisão do boot por CD | OK (build Release `0.4.4.1437`); teste Xbox pendente | Core completo com drive falso: 12/48 falhas antes, 0/48 depois; ver §0.1 |
+| 2026-12-26 | Diagnóstico de boot `/api/boot` (D36) | OK (build Release `0.4.4.1438`); teste Xbox pendente | 13/13 situações no PC com drive falso; ver §0.1 |
+| 2026-12-26 | Boot por CD no Xbox (`1438`) + detecção de disco (D37, `1440`) | `1438`: 2 jogos OK; `1440`: teste Xbox pendente | MYST e Sega Rally Plus, 0 erros de leitura; ver §0.1 |
 | | | | |
 
 ---
