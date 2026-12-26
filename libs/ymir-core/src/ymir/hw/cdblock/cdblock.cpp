@@ -86,6 +86,10 @@ CDBlock::CDBlock(core::Scheduler &scheduler, media::CDInterface &cdif, const med
 }
 
 void CDBlock::Reset(bool hard) {
+#if YMIR_PLATFORM_UWP
+    m_diagnostics = {.resetCount = m_diagnostics.resetCount + 1};
+#endif
+
     m_CR.fill(0);
 
     m_RR[0] = 0x0043; // ' C'
@@ -146,6 +150,16 @@ void CDBlock::Reset(bool hard) {
 
     m_xferSubcodeFrameAddress = 0;
     m_xferSubcodeGroup = 0;
+
+#if YMIR_PLATFORM_UWP
+    // Switching discs without ejecting the previous one must not carry over its current directory, which may not even
+    // exist in the new file system.
+    m_busyDelay = 0;
+    m_seekTicks = 0;
+    if (hard) {
+        m_fsState.Reset();
+    }
+#endif
 
     m_partitionManager.Reset();
 
@@ -451,6 +465,9 @@ void CDBlock::LoadState(const savestate::CDBlockSaveState &state) {
     m_currDriveCycles = state.currDriveCycles;
     m_targetDriveCycles = state.targetDriveCycles;
     m_seekTicks = state.seekTicks;
+#if YMIR_PLATFORM_UWP
+    m_diagnostics.stateLoaded = true;
+#endif
 
     m_playStartParam = state.playStartParam;
     m_playEndParam = state.playEndParam;
@@ -1025,6 +1042,14 @@ void CDBlock::ProcessDriveState() {
                     ProcessDriveStatePlay();
                 }
             }
+#if YMIR_PLATFORM_UWP
+            else {
+                // Hold the countdown until the physical drive finishes seeking. Letting it reach zero would start
+                // playback without updating the frame address, which file reads leave pointing at the previous position,
+                // and the program would receive sectors from the wrong part of the disc.
+                m_seekTicks = 2;
+            }
+#endif
         } else if (m_seekTicks == 0 && m_cdif.IsSeekDone()) {
             m_bufferFullPause = false;
             m_status.statusCode = kStatusCodePlay;
@@ -1080,6 +1105,13 @@ void CDBlock::ProcessDriveStatePlay() {
         // Sanity check: is the track valid?
         if (m_cdif.ReadSector(frameAddress, buffer.data, &discPos)) [[likely]] {
             devlog::trace<grp::play>("Read sector from frame address {:06X}", frameAddress);
+#if YMIR_PLATFORM_UWP
+            ++m_diagnostics.sectorsRead;
+            m_diagnostics.lastSectorWasData = discPos.controlADR != 0x01;
+            if (m_diagnostics.lastSectorWasData) {
+                ++m_diagnostics.dataSectorsRead;
+            }
+#endif
 
             if (discPos.controlADR == 0x01) {
                 // If playing an audio track, send to SCSP
@@ -1180,6 +1212,10 @@ void CDBlock::ProcessDriveStatePlay() {
             // TODO: what happens on a real disc read error?
             devlog::debug<grp::play>("Could not read sector - disc was removed, is damaged or corrupted");
             m_status.statusCode = kStatusCodeError;
+#if YMIR_PLATFORM_UWP
+            ++m_diagnostics.readErrors;
+            m_diagnostics.lastReadErrorFAD = frameAddress;
+#endif
         }
     } else {
         media::DiscPosition discPos{};
@@ -1817,7 +1853,38 @@ FORCE_INLINE void CDBlock::ProcessCommand() {
 
     devlog::trace<grp::cmd>("Command response:  {:04X} {:04X} {:04X} {:04X}", m_RR[0], m_RR[1], m_RR[2], m_RR[3]);
     TraceProcessCommandResponse(m_tracer, m_RR[0], m_RR[1], m_RR[2], m_RR[3]);
+#if YMIR_PLATFORM_UWP
+    RecordCommand();
+#endif
 }
+
+#if YMIR_PLATFORM_UWP
+void CDBlock::RecordCommand() {
+    auto &diag = m_diagnostics;
+    ++diag.commands;
+    if ((m_RR[0] >> 8u) == kStatusReject) {
+        ++diag.rejects;
+    }
+
+    // Merge commands sent in a polling loop, which can alternate between a few of them, so that they do not push the
+    // interesting ones out of the list.
+    const uint64 lookback = std::min<uint64>(diag.recentCommandCount, 4);
+    for (uint64 i = 1; i <= lookback; i++) {
+        auto &entry = diag.recentCommands[(diag.recentCommandCount - i) % diag.recentCommands.size()];
+        if (entry.cr == m_CR) {
+            entry.response = m_RR[0];
+            ++entry.times;
+            return;
+        }
+    }
+    diag.recentCommands[diag.recentCommandCount % diag.recentCommands.size()] = {
+        .cr = m_CR,
+        .response = m_RR[0],
+        .times = 1,
+    };
+    ++diag.recentCommandCount;
+}
+#endif
 
 void CDBlock::CmdGetStatus() {
     devlog::trace<grp::cmd>("-> Get status");

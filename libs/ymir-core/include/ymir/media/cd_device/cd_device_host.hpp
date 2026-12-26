@@ -197,7 +197,11 @@ private:
         // once the operation fully completes.
 
         DriveState driveState = DriveState::Unknown;
+#if YMIR_PLATFORM_UWP
+        std::atomic<DriveState> targetDriveState = DriveState::Unknown;
+#else
         DriveState targetDriveState = DriveState::Unknown;
+#endif
         std::atomic_bool mediaStateChanged = false;
 
         std::atomic_uint32_t seekCounter = 0; // last seek request counter executed
@@ -225,6 +229,9 @@ private:
 #if YMIR_PLATFORM_UWP
         // Caches 2048-byte user-data sectors during ISO9660 filesystem parsing to avoid redundant disc reads.
         mutable std::unordered_map<uint32, std::array<uint8, 2048>> fsUserDataCache;
+
+        // Set when the drive does not implement READ(10).
+        mutable bool read10Unsupported = false;
 #endif
     } m_threadState;
 
@@ -388,7 +395,28 @@ private:
 
 #if YMIR_PLATFORM_UWP
     /// @brief Synthesizes Q-subchannel DiscPosition from the disc TOC, avoiding slow/unsupported raw subchannel reads.
-    DiscPosition MakeDiscPositionFromTOC(uint32 frameAddress) const;
+    /// @param[in] toc the TOC to use: `m_threadState.toc` in the worker thread, `m_toc` in the emulator thread
+    /// @param[in] frameAddress the frame address
+    static DiscPosition MakeDiscPositionFromTOC(const TOC &toc, uint32 frameAddress);
+
+    /// @brief Sends a data command, retrying failures that a real drive is expected to recover from: spinning up, unit
+    /// attention, aborted commands, dropped device handles and read errors on worn discs.
+    /// Must be invoked by the worker thread.
+    /// @param[in] cdb the SCSI Command Descriptor Block to send
+    /// @param[out] out where to write the data
+    /// @param[out] outSize number of bytes written to `out`
+    /// @param[in] minSize the command is considered failed if it returns less than this many bytes
+    /// @return `true` if the command succeeded, `false` if it failed permanently or ran out of retries
+    bool HostSendWithRetry(std::span<const uint8> cdb, std::span<uint8> out, uint32 &outSize, uint32 minSize) const;
+
+    /// @brief Waits until the drive finishes spinning up.
+    /// @param[in] noMediumGrace how long the drive may report that there is no disc before giving up
+    void HostWaitUntilReady(std::chrono::milliseconds noMediumGrace = {}) const;
+
+    /// @brief Polls the drive state, only accepting a "no disc" result after a present disc if it persists.
+    /// @param[in] prevState the last known drive state
+    /// @return the current drive state
+    DriveState HostPollStableDriveState(DriveState prevState) const;
 
     /// @brief Reads a batch of raw 2352-byte sectors (capped under Xbox's 64 KB SCSI IOCTL limit) on a cache miss,
     /// returning the requested sector and populating the remaining sectors straight into the prefetch cache.

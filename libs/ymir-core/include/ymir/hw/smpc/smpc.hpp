@@ -316,6 +316,13 @@ public:
 
         util::datetime::DateTime GetRTCDateTime() const;
 
+#if YMIR_PLATFORM_UWP
+        /// @brief How many times the program read the controllers. Used to diagnose hangs.
+        uint64 GetPeripheralReportCount() const {
+            return m_smpc.m_peripheralReportCount;
+        }
+#endif
+
     private:
         SMPC &m_smpc;
     };
@@ -330,6 +337,9 @@ public:
 
 private:
     Probe m_probe{*this};
+#if YMIR_PLATFORM_UWP
+    uint64 m_peripheralReportCount = 0;
+#endif
 };
 
 } // namespace ymir::smpc

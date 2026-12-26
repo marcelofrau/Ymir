@@ -533,6 +533,18 @@ public:
         [[nodiscard]] const VDP1State &GetVDP1State() const;
         [[nodiscard]] const VDP2State &GetVDP2State() const;
 
+#if YMIR_PLATFORM_UWP
+        [[nodiscard]] std::span<const uint8> GetVDP1VRAM() const {
+            return m_vdp.m_state.mem1.VRAM;
+        }
+        [[nodiscard]] std::span<const uint8> GetVDP2VRAM() const {
+            return m_vdp.m_state.mem2.VRAM;
+        }
+        [[nodiscard]] std::span<const uint8> GetVDP2CRAM() const {
+            return m_vdp.m_state.mem2.CRAM;
+        }
+#endif
+
         [[nodiscard]] uint16 GetLatchedEraseWriteValue() const;
         [[nodiscard]] uint16 GetLatchedEraseX1() const;
         [[nodiscard]] uint16 GetLatchedEraseY1() const;

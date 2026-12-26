@@ -65,7 +65,8 @@ HostCDDevice::HostCDDevice(std::string path, std::chrono::milliseconds timeout,
 #if YMIR_PLATFORM_UWP
     // Xbox optical drives can take several seconds to spin up a physical CD, read the TOC, and walk the ISO9660
     // filesystem; the desktop 1000ms default times out and disconnects before InitializeWorkerDiscInfo() finishes.
-    const auto effectiveTimeout = std::max(timeout, std::chrono::milliseconds{15000});
+    // This must also cover the ready wait and the disc info retries done by the worker.
+    const auto effectiveTimeout = std::max(timeout, std::chrono::milliseconds{45000});
     const auto deadline = t0 + effectiveTimeout;
     // Upstream compares `t0 < deadline` (constant), which hangs forever when the drive never leaves Unknown.
     while (clk::now() < deadline) {
@@ -95,6 +96,15 @@ bool HostCDDevice::IsConnected() const {
 }
 
 bool HostCDDevice::ReadPosition(uint32 frameAddress, DiscPosition &outPosition) {
+#if YMIR_PLATFORM_UWP
+    // Positions come from the TOC, so there is no need to read the sector. Reading it would fail in the lead-out, which
+    // would prevent the CD block from noticing the end of the last track.
+    if (m_toc.GetTable().empty() || frameAddress < 150u) {
+        return false;
+    }
+    outPosition = MakeDiscPositionFromTOC(m_toc, frameAddress);
+    return true;
+#else
     auto entry = GetCachedSector(frameAddress);
     if (entry == nullptr) {
         return false;
@@ -102,14 +112,25 @@ bool HostCDDevice::ReadPosition(uint32 frameAddress, DiscPosition &outPosition) 
 
     outPosition = entry->pos;
     return true;
+#endif
 }
 
 bool HostCDDevice::IsSeekDone() const {
+#if YMIR_PLATFORM_UWP
+    // Read the worker's counter directly. m_seekState is only refreshed by PollDriveState(), which the HLE CD block
+    // skips while a command response is pending; a program that never reads that response would wait forever.
+    return m_threadState.seekCounter.load(std::memory_order_acquire) == m_seekState.requestedCount;
+#else
     return m_seekState.committedCount == m_seekState.requestedCount;
+#endif
 }
 
 uint32 HostCDDevice::GetSeekFrameAddress() const {
+#if YMIR_PLATFORM_UWP
+    return m_threadState.seekFAD.load(std::memory_order_acquire);
+#else
     return m_seekState.frameAddress;
+#endif
 }
 
 void HostCDDevice::HintStop() {
@@ -119,6 +140,11 @@ void HostCDDevice::HintStop() {
 DriveState HostCDDevice::PollDriveStateImpl() {
     auto &ts = m_threadState;
 
+#if YMIR_PLATFORM_UWP
+    // The worker publishes the state last, so read it first. Otherwise the disc could be reported as present before its
+    // file system is copied, and the system would keep an empty file system until the disc is changed.
+    const DriveState newDriveState = ts.targetDriveState.load(std::memory_order_acquire);
+#endif
     if (ts.discInfoChanged.load(std::memory_order_acquire)) {
         std::unique_lock lock{ts.mtxDiscInfo};
 
@@ -129,7 +155,9 @@ DriveState HostCDDevice::PollDriveStateImpl() {
     }
 
     bool notifyMediaStateChange = false;
+#if !YMIR_PLATFORM_UWP
     const DriveState newDriveState = ts.targetDriveState;
+#endif
     if (m_driveState != newDriveState) {
         if (m_driveState == DriveState::MediaPresent || newDriveState == DriveState::MediaPresent) {
             notifyMediaStateChange = true;
@@ -203,6 +231,10 @@ auto HostCDDevice::GetCachedSector(uint32 frameAddress) -> std::shared_ptr<Secto
     std::shared_ptr<SectorEntry> entry = m_sectorCache.Get(frameAddress);
     if (entry != nullptr) {
 #if YMIR_PLATFORM_UWP
+        // Free the prefetched copy, if any. Leftovers would fill the prefetch cache and stall the prefetcher.
+        if (m_sectorPrefetchCache.Evict(frameAddress) && !m_wakeupPending.exchange(true, std::memory_order_acq_rel)) {
+            EnqueueCommand(Command::WakeUp());
+        }
         host::RecordHostCDLruHit(frameAddress, m_sectorCache.Size(), m_sectorCache.GetCapacity());
 #endif
         devlog::trace<grp::cache>("{:06X} found in LRU cache", frameAddress);
@@ -329,6 +361,10 @@ void HostCDDevice::WorkerThread() {
 
     auto &ts = m_threadState;
 
+#if YMIR_PLATFORM_UWP
+    // A disc that is still being pulled into the slot or spinning up may be reported as absent
+    HostWaitUntilReady(std::chrono::seconds{3});
+#endif
     ts.driveState = host::PollDriveState(m_devHandle);
     InitializeWorkerDiscInfo();
 
@@ -561,7 +597,7 @@ void HostCDDevice::WorkerThread() {
             forceDrivePoll = false;
             lastDrivePoll = now;
             const DriveState prevDriveState = ts.driveState;
-            ts.driveState = host::PollDriveState(m_devHandle);
+            ts.driveState = HostPollStableDriveState(prevDriveState);
 
             if (prevDriveState != ts.driveState &&
                 (prevDriveState == DriveState::MediaPresent || ts.driveState == DriveState::MediaPresent)) {
@@ -586,6 +622,12 @@ void HostCDDevice::WorkerThread() {
 void HostCDDevice::InitializeWorkerDiscInfo() {
     auto &ts = m_threadState;
 
+#if YMIR_PLATFORM_UWP
+    if (ts.driveState == DriveState::MediaPresent) {
+        HostWaitUntilReady();
+    }
+#endif
+
     std::unique_lock lock{ts.mtxDiscInfo};
 
     m_sectorPrefetchCache.Flush();
@@ -597,14 +639,36 @@ void HostCDDevice::InitializeWorkerDiscInfo() {
         // Load TOC first so MakeDiscPositionFromTOC is ready for sector 150 and raw 2352-byte reads work even on
         // Xbox drives that refuse or throttle P-W subchannel requests.
         host::SetHostCDReadMode("raw2352");
-        ts.toc.LoadFrom(HostReadTOC());
-        std::array<uint8, 2352> headerSector{};
-        DiscPosition pos{};
-        if (HostReadSectorAndPosition(150u, headerSector, pos)) {
-            ts.header.ReadFrom(std::span{headerSector}.subspan(0x10));
-        } else {
-            ts.header.Invalidate();
+        //
+        // Disc info is only read once per disc. Without a file system the BIOS still shows the SEGA logo (it reads the
+        // boot sectors by frame address) but the game file never loads, so retry instead of running with partial data.
+        static constexpr uint32 kMaxAttempts = 3;
+        for (uint32 attempt = 1; attempt <= kMaxAttempts; ++attempt) {
+            ts.toc.Clear();
+            ts.toc.LoadFrom(HostReadTOC());
+            std::array<uint8, 2352> headerSector{};
+            DiscPosition pos{};
+            const bool headerOk = HostReadSectorAndPosition(150u, headerSector, pos);
+            if (headerOk) {
+                ts.header.ReadFrom(std::span{headerSector}.subspan(0x10));
+            } else {
+                ts.header.Invalidate();
+            }
+
+            const TrackInfo *firstTrack = ts.toc.GetTrackInfoForFAD(166u);
+            const bool isAudioDisc = firstTrack != nullptr && firstTrack->controlADR == 0x01;
+            const bool fsOk = ts.fs.Read(m_fsReader);
+            if (isAudioDisc || (headerOk && fsOk)) {
+                break;
+            }
+            devlog::warn<grp::host>("Disc info attempt {} of {} failed: {} TOC entries, header {}, filesystem {}",
+                                    attempt, kMaxAttempts, ts.toc.GetTable().size(), headerOk ? "ok" : "failed",
+                                    fsOk ? "ok" : "failed");
+            if (attempt < kMaxAttempts) {
+                std::this_thread::sleep_for(std::chrono::milliseconds{500});
+            }
         }
+        if (ts.fs.IsValid()) {
 #else
         std::array<uint8, 2352> headerSector{};
         DiscPosition pos{};
@@ -614,8 +678,8 @@ void HostCDDevice::InitializeWorkerDiscInfo() {
             ts.header.Invalidate();
         }
         ts.toc.LoadFrom(HostReadTOC());
-#endif
         if (ts.fs.Read(m_fsReader)) {
+#endif
             devlog::info<grp::host>("Filesystem built successfully");
         } else {
             devlog::warn<grp::host>("Failed to build filesystem");
@@ -693,17 +757,30 @@ std::vector<TOCEntry> HostCDDevice::HostReadTOC() const {
     uint32 readSize{};
 
     // Execute once to get required buffer size
+#if YMIR_PLATFORM_UWP
+    if (!HostSendWithRetry(cdb, buffer, readSize, 4u)) {
+        return {};
+    }
+#else
     if (!host::SendSCSIInCommand(m_devHandle, cdb, buffer, readSize)) {
         return {};
     }
+#endif
 
     // Redo the request with a buffer large enough to fit the data
     const auto bufferLength = util::ReadBE<uint16>(&buffer[0]);
     buffer.resize(bufferLength + 2);
     util::WriteBE<uint16>(&cdb[7], buffer.size());
+#if YMIR_PLATFORM_UWP
+    // The smallest valid response has the 4-byte header, one track and the lead-out
+    if (buffer.size() < 20u || !HostSendWithRetry(cdb, buffer, readSize, 20u)) {
+        return {};
+    }
+#else
     if (!host::SendSCSIInCommand(m_devHandle, cdb, buffer, readSize)) {
         return {};
     }
+#endif
 
     const uint8 firstTrackNum = buffer[2];
     const uint8 lastTrackNum = buffer[3];
@@ -771,7 +848,14 @@ std::vector<TOCEntry> HostCDDevice::HostReadTOC() const {
         } else {
             const uint32 relFAD = 0; // TODO: find in image
             auto &tocEntry = toc.emplace_back();
+#if YMIR_PLATFORM_UWP
+            // The CD block and the file system only recognize 0x41 (data) and 0x01 (audio), which is what disc images
+            // always use. Drop the copy-permitted and pre-emphasis bits, present on some pressings and burned discs.
+            (void)adr;
+            tocEntry.controlADR = bit::test<2>(control) ? 0x41 : 0x01;
+#else
             tocEntry.controlADR = (control << 4u) | adr;
+#endif
             tocEntry.trackNum = 0x00;
             tocEntry.pointOrIndex = util::to_bcd(trackNum);
             tocEntry.min = util::to_bcd(relFAD / 75 / 60);
@@ -795,10 +879,10 @@ bool HostCDDevice::HostReadSectorAndPosition(uint32 frameAddress, std::span<uint
     // Q-subchannel DiscPosition from the TOC to avoid slow or rejected subchannel IOCTLs.
     const auto cdb = scsi::op::MakeReadCD(frameAddress - 150u, 1, 0xF8, 0);
     uint32 readSize = 0;
-    if (!host::SendSCSIInCommand(m_devHandle, cdb, outSector, readSize) || readSize < outSector.size()) {
+    if (!HostSendWithRetry(cdb, outSector, readSize, outSector.size())) {
         return false;
     }
-    outPos = MakeDiscPositionFromTOC(frameAddress);
+    outPos = MakeDiscPositionFromTOC(m_threadState.toc, frameAddress);
     return true;
 #else
     std::array<uint8, 2352 + 96> data{};
@@ -847,7 +931,19 @@ bool HostCDDevice::HostReadSectorUserData(uint32 frameAddress, std::span<uint8, 
 #endif
     const auto cdb = scsi::op::MakeRead10(frameAddress - 150u, 1);
     uint32 readSize;
+#if YMIR_PLATFORM_UWP
+    bool readOk = false;
+    if (!m_threadState.read10Unsupported) {
+        host::SCSIResult result{};
+        readOk = host::SendSCSIInCommand(m_devHandle, cdb, outSector, readSize, result);
+        // The Xbox One drive (PLDS DG-6M5S) rejects READ(10) for CDs with "invalid command operation code". Remember it
+        // instead of failing once for every sector of the file system.
+        m_threadState.read10Unsupported = !readOk && result.senseKey == 0x5 && result.asc == 0x20;
+    }
+    if (readOk && readSize == outSector.size()) {
+#else
     if (host::SendSCSIInCommand(m_devHandle, cdb, outSector, readSize) && readSize == outSector.size()) {
+#endif
 #if YMIR_PLATFORM_UWP
         auto &cached = m_threadState.fsUserDataCache[frameAddress];
         std::copy_n(outSector.begin(), outSector.size(), cached.begin());
@@ -858,7 +954,7 @@ bool HostCDDevice::HostReadSectorUserData(uint32 frameAddress, std::span<uint8, 
     // Mode 2 sectors can be rejected by READ(10) on Xbox; fall back to raw READ CD and slice the 2048-byte payload.
     std::array<uint8, 2352> raw{};
     const auto rawCdb = scsi::op::MakeReadCD(frameAddress - 150u, 1, 0xF8, 0);
-    if (host::SendSCSIInCommand(m_devHandle, rawCdb, raw, readSize) && readSize == raw.size()) {
+    if (HostSendWithRetry(rawCdb, raw, readSize, raw.size())) {
         const size_t dataOffset = (raw[15] == 2) ? 24u : 16u;
         std::copy_n(raw.begin() + dataOffset, outSector.size(), outSector.begin());
         auto &cached = m_threadState.fsUserDataCache[frameAddress];
@@ -877,7 +973,7 @@ bool HostCDDevice::HostReadSectorForCache(uint32 frameAddress, SectorEntry &outE
         return false;
     }
     outEntry.subchannel.fill(0);
-    outEntry.pos = MakeDiscPositionFromTOC(frameAddress);
+    outEntry.pos = MakeDiscPositionFromTOC(m_threadState.toc, frameAddress);
     return true;
 #else
     std::array<uint8, 2352 + 96> data{};
@@ -969,7 +1065,7 @@ bool HostCDDevice::HostPrefetchSectors(uint32 frameAddress, uint32 sectorCount, 
         const size_t offset = static_cast<size_t>(sectorIndex) * kSectorSize;
         std::copy_n(data.cbegin() + offset, 2352, entry->sector.begin());
         entry->subchannel.fill(0);
-        entry->pos = MakeDiscPositionFromTOC(fad);
+        entry->pos = MakeDiscPositionFromTOC(ts.toc, fad);
         m_sectorPrefetchCache.Put(fad, std::move(entry));
     }
 
@@ -1043,12 +1139,89 @@ bool HostCDDevice::HostPrefetchSectors(uint32 frameAddress, uint32 sectorCount, 
 }
 
 #if YMIR_PLATFORM_UWP
-DiscPosition HostCDDevice::MakeDiscPositionFromTOC(uint32 frameAddress) const {
+bool HostCDDevice::HostSendWithRetry(std::span<const uint8> cdb, std::span<uint8> out, uint32 &outSize,
+                                     uint32 minSize) const {
+    using namespace std::chrono_literals;
+    using clk = std::chrono::steady_clock;
+
+    static constexpr uint32 kMaxErrors = 4;
+    const auto deadline = clk::now() + 10s;
+
+    uint32 errors = 0;
+    host::SCSIResult result{};
+    for (;;) {
+        if (host::SendSCSIInCommand(m_devHandle, cdb, out, outSize, result) && outSize >= minSize) {
+            return true;
+        }
+
+        const bool notReady = result.senseKey == 0x2;
+        const bool noMedium = notReady && result.asc == 0x3A;
+        const bool illegalRequest = result.senseKey == 0x5;
+        // Spin-up takes as long as it takes, so it is only bound by the deadline
+        if (!notReady) {
+            ++errors;
+        }
+        if (noMedium || illegalRequest || errors >= kMaxErrors || clk::now() >= deadline) {
+            break;
+        }
+        std::this_thread::sleep_for(notReady ? 200ms : 20ms);
+    }
+
+    devlog::warn<grp::host>("SCSI command {:02X} gave up: status {:02X}, sense {:X}/{:02X}/{:02X}, HRESULT {:08X}",
+                            cdb[0], result.status, result.senseKey, result.asc, result.ascq, result.hresult);
+    return false;
+}
+
+void HostCDDevice::HostWaitUntilReady(std::chrono::milliseconds noMediumGrace) const {
+    using namespace std::chrono_literals;
+    using clk = std::chrono::steady_clock;
+
+    const auto start = clk::now();
+    const auto deadline = start + 15s;
+    host::SCSIResult result{};
+    while (!host::TestUnitReady(m_devHandle, result)) {
+        const bool noMedium = result.senseKey == 0x2 && result.asc == 0x3A;
+        if (noMedium && clk::now() - start >= noMediumGrace) {
+            return;
+        }
+        if (clk::now() >= deadline) {
+            devlog::warn<grp::host>("Drive not ready: status {:02X}, sense {:X}/{:02X}/{:02X}, HRESULT {:08X}",
+                                    result.status, result.senseKey, result.asc, result.ascq, result.hresult);
+            return;
+        }
+        std::this_thread::sleep_for(100ms);
+    }
+}
+
+DriveState HostCDDevice::HostPollStableDriveState(DriveState prevState) const {
+    using namespace std::chrono_literals;
+
+    // Dropping the disc wipes the TOC and file system and makes the CD block stop playback, so a single failed poll
+    // (busy drive, unit attention) must not be mistaken for a removed disc.
+    DriveState state = host::PollDriveState(m_devHandle);
+    for (uint32 i = 0; i < 4u && prevState == DriveState::MediaPresent && state == DriveState::NoDisc; ++i) {
+        std::this_thread::sleep_for(250ms);
+        state = host::PollDriveState(m_devHandle);
+    }
+    return state;
+}
+
+DiscPosition HostCDDevice::MakeDiscPositionFromTOC(const TOC &toc, uint32 frameAddress) {
     DiscPosition pos{};
-    const TrackInfo *track = m_threadState.toc.GetTrackInfoForFAD(frameAddress);
+    const TrackInfo *track = toc.GetTrackInfoForFAD(frameAddress);
+    if (track == nullptr && frameAddress > 150u) {
+        // GetTrackInfoForFAD() does not match the last sector of a track
+        const TrackInfo *prevTrack = toc.GetTrackInfoForFAD(frameAddress - 1u);
+        if (prevTrack != nullptr && prevTrack->endFrameAddress == frameAddress) {
+            track = prevTrack;
+        }
+    }
+    const bool leadOut = track == nullptr && !toc.GetTable().empty() && frameAddress > toc.GetEndFrameAddress();
     const uint8 trackNum = track != nullptr ? track->number : 1u;
-    const uint8 controlADR = track != nullptr ? track->controlADR : 0x41u;
-    const uint32 trackStart = track != nullptr ? track->startFrameAddress : 150u;
+    const uint8 controlADR = track != nullptr ? track->controlADR : leadOut ? 0x01u : 0x41u;
+    const uint32 trackStart = track != nullptr ? track->startFrameAddress
+                              : leadOut        ? toc.GetLeadOutFrameAddress()
+                                               : 150u;
     const uint32 relFAD = frameAddress >= trackStart ? (frameAddress - trackStart) : (trackStart - frameAddress);
 
     const uint32 relM = relFAD / (75u * 60u);
@@ -1060,7 +1233,7 @@ DiscPosition HostCDDevice::MakeDiscPositionFromTOC(uint32 frameAddress) const {
     const uint32 absF = frameAddress % 75u;
 
     pos.controlADR = controlADR;
-    pos.track = util::to_bcd(trackNum);
+    pos.track = leadOut ? 0xAA : util::to_bcd(trackNum);
     pos.index = 0x01;
     pos.min = util::to_bcd(relM);
     pos.sec = util::to_bcd(relS);
@@ -1075,6 +1248,10 @@ DiscPosition HostCDDevice::MakeDiscPositionFromTOC(uint32 frameAddress) const {
 auto HostCDDevice::HostReadMissBatch(uint32 frameAddress, uint32 maxSectors, uint32 &outBatchCount)
     -> std::shared_ptr<SectorEntry> {
     outBatchCount = 0;
+    if (frameAddress < 150u) {
+        // Lead-in area; there is no valid LBA for it. The LLE CD block starts reading 4 sectors ahead of the target.
+        return nullptr;
+    }
     static constexpr size_t kSectorSize = 2352;
     uint32 sectorCount = std::clamp(maxSectors, 1u, 24u);
 
@@ -1096,10 +1273,10 @@ auto HostCDDevice::HostReadMissBatch(uint32 frameAddress, uint32 maxSectors, uin
             sectorCount = 1u;
             data.resize(kSectorSize);
             cdb = scsi::op::MakeReadCD(frameAddress - 150u, 1u, 0xF8, 0);
-            if (!host::SendSCSIInCommand(m_devHandle, cdb, data, readSize) || readSize != kSectorSize) {
-                return nullptr;
-            }
-        } else {
+        }
+        // The emulator is waiting for this sector and a failure is fatal: the HLE CD block never leaves the Error state
+        if (!HostSendWithRetry(cdb, data, readSize, kSectorSize)) {
+            devlog::warn<grp::host>("Could not read sector {:06X}", frameAddress);
             return nullptr;
         }
     }
@@ -1110,14 +1287,14 @@ auto HostCDDevice::HostReadMissBatch(uint32 frameAddress, uint32 maxSectors, uin
     auto firstEntry = std::make_shared<SectorEntry>(frameAddress);
     std::copy_n(data.cbegin(), 2352, firstEntry->sector.begin());
     firstEntry->subchannel.fill(0);
-    firstEntry->pos = MakeDiscPositionFromTOC(frameAddress);
+    firstEntry->pos = MakeDiscPositionFromTOC(m_threadState.toc, frameAddress);
 
     for (uint32 i = 1u; i < readCount; ++i) {
         const uint32 fad = frameAddress + i;
         auto prefEntry = std::make_shared<SectorEntry>(fad);
         std::copy_n(data.cbegin() + static_cast<size_t>(i) * kSectorSize, 2352, prefEntry->sector.begin());
         prefEntry->subchannel.fill(0);
-        prefEntry->pos = MakeDiscPositionFromTOC(fad);
+        prefEntry->pos = MakeDiscPositionFromTOC(m_threadState.toc, fad);
         m_sectorPrefetchCache.Put(fad, std::move(prefEntry));
     }
 

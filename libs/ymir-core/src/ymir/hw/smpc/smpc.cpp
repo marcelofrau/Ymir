@@ -868,6 +868,9 @@ void SMPC::WriteINTBACKStatusReport() {
 }
 
 void SMPC::WriteINTBACKPeripheralReport() {
+#if YMIR_PLATFORM_UWP
+    ++m_peripheralReportCount;
+#endif
     const bool firstReport = m_intbackReportOffset == 0;
     devlog::trace<grp::intback>("INTBACK peripheral report - first? {}", firstReport);
 

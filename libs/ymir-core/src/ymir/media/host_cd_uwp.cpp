@@ -216,6 +216,7 @@ namespace {
         IOControlCode scsiIoctlCode{nullptr};
         Buffer inBuffer{nullptr};
         Buffer outBuffer{nullptr};
+        SCSIResult lastResult{};
 
         static UwpCdrom &Instance() {
             static UwpCdrom instance{};
@@ -354,6 +355,7 @@ namespace {
         // Caller holds callMutex. Sends one SCSI command. Returns true when the command went through (SCSI status 0).
         bool SendScsi(int dir, std::span<const uint8> cdb, std::span<uint8> buffer, uint32 &outSize) {
             outSize = 0;
+            lastResult = {};
             if (!device || cdb.empty() || cdb.size() > 16) {
                 return false;
             }
@@ -407,6 +409,10 @@ namespace {
                     tel.lastScsiStatus.store(spt.ScsiStatus, std::memory_order_relaxed);
                     if (spt.ScsiStatus != 0) {
                         const uint8 *sense = q + sizeof(SCSI_PASS_THROUGH);
+                        lastResult = {.status = spt.ScsiStatus,
+                                      .senseKey = static_cast<uint8>(sense[2] & 15u),
+                                      .asc = sense[12],
+                                      .ascq = sense[13]};
                         tel.lastSenseKey.store(sense[2] & 15u, std::memory_order_relaxed);
                         tel.lastSenseAsc.store(sense[12], std::memory_order_relaxed);
                         tel.lastSenseAscq.store(sense[13], std::memory_order_relaxed);
@@ -414,8 +420,8 @@ namespace {
                                                 opcode, spt.ScsiStatus, sense[2] & 15, sense[12], sense[13]);
                     } else {
                         if (dir == 1) {
-                            const uint32 moved = std::min<uint32>(
-                                {static_cast<uint32>(spt.DataTransferLength), len, n > kSptHeader ? n - kSptHeader : 0u});
+                            const uint32 moved = std::min<uint32>({static_cast<uint32>(spt.DataTransferLength), len,
+                                                                   n > kSptHeader ? n - kSptHeader : 0u});
                             std::memcpy(buffer.data(), q + kSptHeader, moved);
                             outSize = moved;
                         }
@@ -425,6 +431,7 @@ namespace {
             } catch (winrt::hresult_error const &e) {
                 // The drive went away (console resumed, disc tray); open it again next time.
                 const auto hr = static_cast<uint32>(e.code().value);
+                lastResult.hresult = hr;
                 TelemetryStore::Instance().lastHresult.store(hr, std::memory_order_relaxed);
                 devlog::warn<grp::uwp>("SCSI command {:02x} threw: error {:08x}", opcode, hr);
                 Close();
@@ -536,6 +543,13 @@ void CloseDeviceHandle(DeviceHandle handle) {
 }
 
 bool SendSCSIInCommand(DeviceHandle handle, std::span<const uint8> cdb, std::span<uint8> outBuffer, uint32 &outSize) {
+    SCSIResult result{};
+    return SendSCSIInCommand(handle, cdb, outBuffer, outSize, result);
+}
+
+bool SendSCSIInCommand(DeviceHandle handle, std::span<const uint8> cdb, std::span<uint8> outBuffer, uint32 &outSize,
+                       SCSIResult &outResult) {
+    outResult = {};
     outSize = 0;
     if (handle == kInvalidDeviceHandle || handle == nullptr) {
         return false;
@@ -551,6 +565,27 @@ bool SendSCSIInCommand(DeviceHandle handle, std::span<const uint8> cdb, std::spa
         }
         state.openHandle = handle;
         ok = state.SendScsi(1, cdb, outBuffer, outSize);
+        outResult = state.lastResult;
+    });
+    return ok;
+}
+
+bool TestUnitReady(DeviceHandle handle, SCSIResult &outResult) {
+    outResult = {};
+    if (handle == kInvalidDeviceHandle || handle == nullptr) {
+        return false;
+    }
+    auto *driveHandle = static_cast<DriveHandle *>(handle);
+    static constexpr std::array<uint8, 6> kTestUnitReady{};
+    bool ok = false;
+    UwpCdrom::Instance().RunSerialized([&] {
+        auto &state = UwpCdrom::Instance();
+        if (state.EnsureOpen(driveHandle->id)) {
+            state.openHandle = handle;
+            uint32 dummy = 0;
+            ok = state.SendScsi(0, kTestUnitReady, {}, dummy);
+            outResult = state.lastResult;
+        }
     });
     return ok;
 }
@@ -558,7 +593,7 @@ bool SendSCSIInCommand(DeviceHandle handle, std::span<const uint8> cdb, std::spa
 DriveState PollDriveState(DeviceHandle handle) {
     std::array<uint8, 128> buffer{};
     auto cdb = scsi::op::MakeGetEventStatusNotification(true, scsi::notif_class::kMediaStatus,
-                                                       static_cast<uint16>(buffer.size()));
+                                                        static_cast<uint16>(buffer.size()));
     uint32 outSize = 0;
     const bool gesnOk = SendSCSIInCommand(handle, cdb, buffer, outSize);
     if (gesnOk) {
@@ -571,43 +606,35 @@ DriveState PollDriveState(DeviceHandle handle) {
         const uint8 notificationClass = bit::extract<0, 2>(buffer[2]);
         if (!noEventAvailable && notificationClass == 0x4 && respLength >= 6) {
             // The second byte of the media event payload has the Media Status field
-            const bool trayOpen = bit::test<0>(buffer[5]);
+            // Ignore the "door or tray open" bit (bit 0). The Xbox drive is slot-loading: it has no tray, and it sets the
+            // bit while the slot is empty or the disc is being pulled in. Without the media bit, the commands below
+            // tell an empty drive from one that is still loading the disc.
             const bool mediaPresent = bit::test<1>(buffer[5]);
-            DriveState result = DriveState::NoDisc;
-            if (trayOpen) {
-                result = DriveState::TrayOpen;
-            } else if (mediaPresent) {
-                result = DriveState::MediaPresent;
+            if (mediaPresent) {
+                RecordHostCDDriveState(DriveState::MediaPresent);
+                return DriveState::MediaPresent;
             }
-            RecordHostCDDriveState(result);
-            return result;
         }
     }
 
-    // Fast fallback: TEST UNIT READY (0-byte command, same check used by XBSX2 on Xbox) before falling back to READ TOC.
-    if (handle != kInvalidDeviceHandle && handle != nullptr) {
-        auto *driveHandle = static_cast<DriveHandle *>(handle);
-        static constexpr std::array<uint8, 6> kTestUnitReady{0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
-        bool turOk = false;
-        UwpCdrom::Instance().RunSerialized([&] {
-            auto &state = UwpCdrom::Instance();
-            if (state.EnsureOpen(driveHandle->id)) {
-                state.openHandle = handle;
-                uint32 dummy = 0;
-                turOk = state.SendScsi(0, kTestUnitReady, {}, dummy);
-            }
-        });
-        if (turOk) {
-            RecordHostCDDriveState(DriveState::MediaPresent);
-            return DriveState::MediaPresent;
-        }
+    // Fast fallback: TEST UNIT READY (0-byte command, same check used by XBSX2 on Xbox) before falling back to READ
+    // TOC.
+    SCSIResult turResult{};
+    if (TestUnitReady(handle, turResult)) {
+        RecordHostCDDriveState(DriveState::MediaPresent);
+        return DriveState::MediaPresent;
+    }
+    if (turResult.senseKey == 0x2 && turResult.asc == 0x04 && turResult.ascq == 0x01) {
+        // Becoming ready: there is a disc and it is spinning up
+        RecordHostCDDriveState(DriveState::MediaPresent);
+        return DriveState::MediaPresent;
     }
 
     // Final probe with READ TOC in case TEST UNIT READY reported unit attention after disc insertion.
     std::array<uint8, 8> toc{};
     const auto tocCdb = scsi::op::MakeReadTOC(static_cast<uint32>(toc.size()));
-    const DriveState result = SendSCSIInCommand(handle, tocCdb, toc, outSize) ? DriveState::MediaPresent
-                                                                              : DriveState::NoDisc;
+    const DriveState result =
+        SendSCSIInCommand(handle, tocCdb, toc, outSize) ? DriveState::MediaPresent : DriveState::NoDisc;
     RecordHostCDDriveState(result);
     return result;
 }
@@ -834,10 +861,10 @@ std::vector<HostCDProbeStep> RunHostCDDiagnosticProbe() {
             s.ok = cd.SendScsi(1, cdb, buf, outSz);
             s.bytes = outSz;
             if (s.ok && outSz >= 6) {
-                s.detail = fmt::format("respLen={} noEvt={} class={} statusByte=0x{:02X} trayOpen={} mediaPresent={}",
-                                       util::ReadBE<uint16>(&buf[0]), bit::test<7>(buf[1]) ? 1 : 0,
-                                       bit::extract<0, 2>(buf[2]), buf[5], bit::test<0>(buf[5]) ? 1 : 0,
-                                       bit::test<1>(buf[5]) ? 1 : 0);
+                s.detail =
+                    fmt::format("respLen={} noEvt={} class={} statusByte=0x{:02X} trayOpen={} mediaPresent={}",
+                                util::ReadBE<uint16>(&buf[0]), bit::test<7>(buf[1]) ? 1 : 0, bit::extract<0, 2>(buf[2]),
+                                buf[5], bit::test<0>(buf[5]) ? 1 : 0, bit::test<1>(buf[5]) ? 1 : 0);
             }
         });
 
@@ -960,8 +987,8 @@ std::vector<HostCDProbeStep> RunHostCDDiagnosticProbe() {
                     if (firstDiff.empty()) {
                         for (size_t b = 0; b < 2352u; ++b) {
                             if (mPtr[b] != single[b]) {
-                                firstDiff = fmt::format("sec {} off {} multi={:02X} single={:02X}", i, b, mPtr[b],
-                                                        single[b]);
+                                firstDiff =
+                                    fmt::format("sec {} off {} multi={:02X} single={:02X}", i, b, mPtr[b], single[b]);
                                 break;
                             }
                         }

@@ -99,6 +99,32 @@ bool SendSCSIInCommand(DeviceHandle handle, std::span<const uint8> cdb, std::spa
 DriveState PollDriveState(DeviceHandle handle);
 
 #if YMIR_PLATFORM_UWP
+/// @brief Outcome of a SCSI command, used to tell transient failures (drive spinning up, unit attention) apart from
+/// permanent ones (no medium, illegal request).
+struct SCSIResult {
+    uint8 status = 0;   ///< SCSI status byte (0 = good)
+    uint8 senseKey = 0; ///< Sense key; only meaningful if `status` is not zero
+    uint8 asc = 0;      ///< Additional sense code
+    uint8 ascq = 0;     ///< Additional sense code qualifier
+    uint32 hresult = 0; ///< WinRT error if the request never reached the drive
+};
+
+/// @brief Sends a SCSI input command and reports the detailed outcome.
+/// @param[in] handle the native device handle
+/// @param[in] cdb the SCSI Command Descriptor Block to send
+/// @param[out] outBuffer where to write the input data
+/// @param[out] outSize number of bytes written to `outBuffer`
+/// @param[out] outResult the command status and sense data
+/// @return `true` if the command executed successfully, `false` if there was an error
+bool SendSCSIInCommand(DeviceHandle handle, std::span<const uint8> cdb, std::span<uint8> outBuffer, uint32 &outSize,
+                       SCSIResult &outResult);
+
+/// @brief Sends a TEST UNIT READY command.
+/// @param[in] handle the native device handle
+/// @param[out] outResult the command status and sense data
+/// @return `true` if the drive is ready to accept media access commands
+bool TestUnitReady(DeviceHandle handle, SCSIResult &outResult);
+
 /// @brief Live diagnostic and performance telemetry for the UWP/Xbox optical drive path.
 struct HostCDTelemetry {
     struct OpSample {

@@ -462,9 +462,38 @@ public:
         m_partitionManager.OnTracerAttached();
     }
 
+#if YMIR_PLATFORM_UWP
+    /// @brief Activity counters since the last reset, used to diagnose boot failures.
+    struct Diagnostics {
+        struct Command {
+            std::array<uint16, 4> cr{};
+            uint16 response = 0; // RR1
+            uint32 times = 0;    // how many times it was sent, for commands sent in a polling loop
+        };
+
+        uint32 resetCount = 0;
+        bool stateLoaded = false;
+        uint64 commands = 0;
+        uint64 rejects = 0;
+        uint64 sectorsRead = 0;
+        uint64 dataSectorsRead = 0;
+        bool lastSectorWasData = false;
+        uint64 readErrors = 0;
+        uint32 lastReadErrorFAD = 0;
+        std::array<Command, 32> recentCommands{};
+        uint64 recentCommandCount = 0;
+    };
+#endif
+
     class Probe {
     public:
         Probe(CDBlock &cdblock);
+
+#if YMIR_PLATFORM_UWP
+        const Diagnostics &GetDiagnostics() const {
+            return m_cdblock.m_diagnostics;
+        }
+#endif
 
         uint8 GetCurrentStatusCode() const;
         uint32 GetCurrentFrameAddress() const;
@@ -500,6 +529,10 @@ private:
     debug::ICDBlockTracer *m_tracer = nullptr;
 
     uint8 m_netlinkSCR;
+#if YMIR_PLATFORM_UWP
+    Diagnostics m_diagnostics{};
+    void RecordCommand();
+#endif
 };
 
 } // namespace ymir::cdblock
