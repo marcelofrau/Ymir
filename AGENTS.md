@@ -15,7 +15,7 @@ Ymir is a Sega Saturn emulator (C++20, CMake). **This checkout is the `uwp/main`
 1. **Do not refactor or "improve" working code.** The goal is validating on Xbox and fixing only what breaks.
 2. **Any change to shared code** (outside `apps/ymir-sdl3/src/platform/uwp/`, `apps/ymir-sdl3/uwp/`, `scripts/uwp/`, `vcpkg-overlay-ports/uwp/`, `docs/uwp/`) **must be guarded**: `#if YMIR_PLATFORM_UWP` in C++, `if (Ymir_PLATFORM_UWP)` in CMake. The desktop build must keep working.
 3. **Never modify the `vendor/SDL3-uwp` submodule** unless strictly necessary — it is third-party, and its `AGENTS.md` forbids AI-generated contributions to SDL. Prefer fixes in Ymir's own code.
-4. **Never run `rm -rf` / `Remove-Item -Recurse` on repo directories.** To rebuild, use `cmake --fresh` (scripts accept `-Reconfigure`).
+4. **Never run `rm -rf` / `Remove-Item -Recurse` on repo directories.** To rebuild, use `cmake --fresh` (scripts accept `-Reconfigure`). The only exception is the cleanup built into `build.ps1` / `package.ps1`, which deletes packages older than the last two versions under `out/`.
 5. **Do not commit** `scripts/uwp/xbox.env`, `*.pfx`, or anything under `out/` (all gitignored).
 6. One commit per fix, message format `uwp: <what changed>`.
 7. Code style: 4-space indent, nested preprocessor directives indented, **comments in English**, line endings LF.
@@ -62,6 +62,7 @@ pwsh scripts/uwp/build.ps1 -Configuration Release  # -Debug for Debug; -Reconfig
 pwsh scripts/uwp/package.ps1 -Configuration Release # distributable zip in out/dist
 ```
 
+- `build.ps1` increments `apps/ymir-sdl3/uwp/build_number.txt` on every successful build; pass `-NoBump` to keep the current number (e.g. compile checks).
 - `build.ps1 -Configuration Release` maps to CMake `RelWithDebInfo`. Use Release for the Xbox: Debug needs `Microsoft.VCLibs.140.00.Debug`, which is much slower.
 - The `.msix` and its `Dependencies\x64\*.appx` appear under `out/build/UWP-x86-64-AVX2-MSVC/apps/ymir-sdl3/AppPackages/ymir-sdl3/ymir-sdl3_<ver>_x64_<Config>_Test/`.
 - Visual Studio: `pwsh scripts/uwp/open-vs.ps1` generates and opens the solution. **The `.slnx`/`.vcxproj` under `out/build/` are generated, not committed** (they hold absolute paths). Re-run the script after any `CMakeLists.txt` change; never use *File > Open > Folder* for the UWP build.

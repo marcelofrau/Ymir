@@ -92,6 +92,41 @@ function Find-YmirUwpPackage {
 
 <#
 .SYNOPSIS
+    Deletes old versioned artifacts, keeping the newest versions.
+.DESCRIPTION
+    Only considers direct children of $Path whose name matches $Pattern, which must capture the four-part version in its
+    first group. Files and folders of the same version are kept or deleted together. Failures (such as a file in use)
+    are reported as warnings because cleanup must never fail a build.
+.PARAMETER Current
+    Version that was just built. It is always kept, even if it is not among the highest versions.
+#>
+function Remove-YmirUwpOldArtifacts {
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [Parameter(Mandatory)][string]$Pattern,
+        [Parameter(Mandatory)][string]$Current,
+        [int]$Keep = 2
+    )
+    if (!(Test-Path -LiteralPath $Path)) { return }
+
+    $items = @(Get-ChildItem -LiteralPath $Path | ForEach-Object {
+        if ($_.Name -match $Pattern) { [pscustomobject]@{ Item = $_; Version = [version]$Matches[1] } }
+    })
+    $others = @($items.Version | Where-Object { $_ -ne [version]$Current } | Sort-Object -Descending -Unique)
+    $kept = @([version]$Current) + @($others | Select-Object -First ($Keep - 1))
+    foreach ($entry in $items) {
+        if ($kept -contains $entry.Version) { continue }
+        try {
+            Remove-Item -LiteralPath $entry.Item.FullName -Recurse -Force -ErrorAction Stop
+            Write-Host "Removed old artifact: $($entry.Item.FullName)" -ForegroundColor DarkGray
+        } catch {
+            Write-Warning "Could not remove $($entry.Item.FullName): $_"
+        }
+    }
+}
+
+<#
+.SYNOPSIS
     Returns the upstream Ymir base version (Major.Minor.Patch) declared in the root CMakeLists.txt.
 #>
 function Get-YmirBaseVersion {

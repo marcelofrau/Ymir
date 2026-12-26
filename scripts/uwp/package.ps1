@@ -15,6 +15,8 @@
 
       ymir-uwp_<version>_x64_symbols.zip         .appxsym debug symbols, for crash dump analysis
 
+    Older distributables of the same configuration are deleted from out/dist, keeping the last two versions.
+
     The paths of both zips and the version are written to $env:GITHUB_OUTPUT when running in GitHub Actions
     (outputs: version, zip, symbols).
 
@@ -97,6 +99,9 @@ if ($pkg.Symbols) {
     Compress-Archive -Path $pkg.Symbols.FullName -DestinationPath $symbolsZip -Force
     Write-Host "Symbols:       $symbolsZip" -ForegroundColor Green
 }
+
+Remove-YmirUwpOldArtifacts -Path $distRoot -Current $pkg.Version `
+    -Pattern "^ymir-uwp_(\d+\.\d+\.\d+\.\d+)_x64$suffix(?:_symbols)?(?:\.zip)?$"
 
 if ($env:GITHUB_OUTPUT) {
     "version=$($pkg.Version)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8

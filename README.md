@@ -173,8 +173,10 @@ pwsh scripts/uwp/package.ps1 -Configuration Release
 # Optional: generate and open the Visual Studio solution (Ymir.slnx)
 pwsh scripts/uwp/open-vs.ps1
 
-# Optional: increment the tracked UWP build number (apps/ymir-sdl3/uwp/build_number.txt)
-pwsh scripts/uwp/bump-build.ps1
+# build.ps1 increments the build number (apps/ymir-sdl3/uwp/build_number.txt) on every build and keeps the last two
+# packages. Optional: build without incrementing it, or set a specific number
+pwsh scripts/uwp/build.ps1 -Configuration Release -NoBump
+pwsh scripts/uwp/bump-build.ps1 -Set 1500
 ```
 
 For release tagging (`uwp-v<Ymir-version>.<build-number>`), signing, and draft publication, see

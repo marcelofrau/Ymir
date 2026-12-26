@@ -42,7 +42,15 @@ foreach (_part IN LISTS _ymir_uwp_version_parts)
 endforeach ()
 list(GET _ymir_uwp_version_parts 3 _ymir_uwp_build_number)
 message(STATUS "Ymir UWP: package version ${_ymir_uwp_version} (build ${_ymir_uwp_build_number})")
-target_compile_definitions(ymir-sdl3 PRIVATE "YMIR_UWP_BUILD_NUMBER=\"${_ymir_uwp_build_number}\"")
+# Only define it for the files that use it: the number changes on every build, and a target-wide definition would
+# recompile the entire app each time.
+set_property(SOURCE
+    src/app/ui/windows/about_window.cpp
+    src/platform/uwp/rest_probe.cpp
+    src/platform/uwp/shell/settings_pages.cpp
+    src/platform/uwp/shell/shell.cpp
+    APPEND PROPERTY COMPILE_DEFINITIONS "YMIR_UWP_BUILD_NUMBER=\"${_ymir_uwp_build_number}\""
+)
 
 ## Package manifest
 configure_file("${_ymir_uwp_dir}/Package.appxmanifest.in" "${CMAKE_CURRENT_BINARY_DIR}/Package.appxmanifest" @ONLY)
