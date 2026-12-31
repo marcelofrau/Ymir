@@ -9,6 +9,7 @@
 #include <windows.h>
 
 #include "rest_probe.hpp"
+#include "rest_probe_helpers.hpp"
 
 #include "uwp_platform.hpp"
 
@@ -39,87 +40,21 @@ namespace {
         return "unknown";
     }
 
-    std::string StatusText(int code) {
-        switch (code) {
-        case 200: return "OK";
-        case 204: return "No Content";
-        case 400: return "Bad Request";
-        case 404: return "Not Found";
-        case 405: return "Method Not Allowed";
-        default: return "Internal Server Error";
-        }
-    }
-
-    bool QueryHasFlag(std::string_view query, std::string_view key) {
-        std::size_t pos = 0;
-        while (pos < query.size()) {
-            const std::size_t amp = query.find('&', pos);
-            const std::string_view pair =
-                amp == std::string_view::npos ? query.substr(pos) : query.substr(pos, amp - pos);
-            const std::size_t eq = pair.find('=');
-            const std::string_view k = eq == std::string_view::npos ? pair : pair.substr(0, eq);
-            const std::string_view v = eq == std::string_view::npos ? std::string_view{"1"} : pair.substr(eq + 1);
-            if (k == key && (v == "1" || v == "true" || v == "yes")) {
-                return true;
-            }
-            if (amp == std::string_view::npos) {
-                break;
-            }
-            pos = amp + 1;
-        }
-        return false;
-    }
-
-    std::string QueryParam(std::string_view query, std::string_view key) {
-        std::size_t pos = 0;
-        while (pos < query.size()) {
-            const std::size_t amp = query.find('&', pos);
-            const std::string_view pair =
-                amp == std::string_view::npos ? query.substr(pos) : query.substr(pos, amp - pos);
-            const std::size_t eq = pair.find('=');
-            if (eq != std::string_view::npos && pair.substr(0, eq) == key) {
-                return std::string{pair.substr(eq + 1)};
-            }
-            if (amp == std::string_view::npos) {
-                break;
-            }
-            pos = amp + 1;
-        }
-        return {};
-    }
+    using probe::QueryHasFlag;
+    using probe::QueryParam;
+    using probe::StatusText;
 
     nlohmann::json SummarizeWindow(std::vector<double> samples, double maxSinceReset) {
-        if (samples.empty()) {
-            return {
-                {"sampleCount", 0},
-                {"avg", 0.0},
-                {"min", 0.0},
-                {"p50", 0.0},
-                {"p95", 0.0},
-                {"p99", 0.0},
-                {"windowMax", 0.0},
-                {"maxSinceReset", maxSinceReset},
-            };
-        }
-        double sum = 0.0;
-        for (double v : samples) {
-            sum += v;
-        }
-        std::sort(samples.begin(), samples.end());
-        const auto pct = [&](double p) {
-            const std::size_t idx =
-                std::min(samples.size() - 1, static_cast<std::size_t>(std::floor(p * (samples.size() - 1))));
-            return samples[idx];
-        };
+        const auto s = probe::ComputeWindowSummary(std::move(samples), maxSinceReset);
         return {
-            {"sampleCount", samples.size()},
-            {"avg", sum / static_cast<double>(samples.size())},
-            {"min", samples.front()},
-            {"p50", pct(0.50)},
-            {"p95", pct(0.95)},
-            {"p99", pct(0.99)},
-            {"windowMax", samples.back()},
-            {"maxSinceReset", maxSinceReset},
+            {"sampleCount", s.sampleCount},
+            {"avg", s.avg},
+            {"min", s.min},
+            {"p50", s.p50},
+            {"p95", s.p95},
+            {"p99", s.p99},
+            {"windowMax", s.windowMax},
+            {"maxSinceReset", s.maxSinceReset},
         };
     }
 

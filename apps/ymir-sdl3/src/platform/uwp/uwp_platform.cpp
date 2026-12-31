@@ -1,4 +1,5 @@
 #include "uwp_platform.hpp"
+#include "protocol_parse.hpp"
 
 #include <SDL3/SDL_filesystem.h>
 #include <SDL3/SDL_stdinc.h>
@@ -502,30 +503,7 @@ std::filesystem::path g_pendingWarmDisc;
 std::atomic<bool> g_launchedWithProtocolDisc{false};
 std::atomic<bool> g_windowVisible{true};
 
-bool IsValidLaunchUri(std::string_view uri) {
-    if (uri.empty()) {
-        return false;
-    }
-    const std::size_t colon = uri.find(':');
-    if (colon == std::string_view::npos || colon == 0) {
-        return false;
-    }
-    if (!std::isalpha(static_cast<unsigned char>(uri[0]))) {
-        return false;
-    }
-    for (std::size_t i = 1; i < colon; ++i) {
-        const unsigned char c = static_cast<unsigned char>(uri[i]);
-        if (!std::isalnum(c) && c != '+' && c != '-' && c != '.') {
-            return false;
-        }
-    }
-    for (unsigned char c : uri) {
-        if (c <= 0x20 || c == 0x7F) {
-            return false;
-        }
-    }
-    return true;
-}
+using protocol::IsValidLaunchUri;
 
 std::filesystem::path PathFromUtf8(std::string_view utf8) {
     return std::filesystem::path{std::u8string{utf8.begin(), utf8.end()}};
@@ -589,60 +567,7 @@ void ApplyProtocolArgs(const winrt::Windows::ApplicationModel::Activation::IActi
 } // namespace
 
 std::string ParseProtocolCommandLine(std::string_view cmd) {
-    if (cmd.empty() || cmd.find('\0') != std::string_view::npos) {
-        return {};
-    }
-    static constexpr std::array<std::string_view, 2> kValueOptions{"-p", "--profile"};
-    std::istringstream stream{std::string{cmd}};
-    std::vector<std::string> args;
-    for (std::string token; stream >> std::quoted(token, '"', '\0');) {
-        if (!token.empty()) {
-            args.push_back(std::move(token));
-        }
-    }
-    if (args.empty()) {
-        return {};
-    }
-    std::string firstLower = args.front();
-    std::transform(firstLower.begin(), firstLower.end(), firstLower.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    if (firstLower.ends_with(".exe") || firstLower == "ymir" || firstLower == "ymir-sdl3") {
-        args.erase(args.begin());
-    }
-    std::string path;
-    bool afterDoubleDash = false;
-    for (std::size_t i = 0; i < args.size(); ++i) {
-        const std::string &arg = args[i];
-        if (!afterDoubleDash) {
-            if (arg == "--") {
-                afterDoubleDash = true;
-                continue;
-            }
-            if (arg.starts_with("--disc=")) {
-                return arg.substr(7);
-            }
-            if (arg.starts_with("--exec=")) {
-                return arg.substr(7);
-            }
-            if (arg == "-d" || arg == "--disc" || arg == "-e" || arg == "--exec") {
-                if (i + 1 < args.size()) {
-                    return args[i + 1];
-                }
-                continue;
-            }
-            if (arg.starts_with("-")) {
-                if (std::find(kValueOptions.begin(), kValueOptions.end(), arg) != kValueOptions.end()) {
-                    ++i;
-                }
-                continue;
-            }
-        }
-        if (!path.empty()) {
-            path += ' ';
-        }
-        path += arg;
-    }
-    return path;
+    return protocol::ParseProtocolCommandLine(cmd);
 }
 
 ProtocolActivation InitializeProtocolActivation() {

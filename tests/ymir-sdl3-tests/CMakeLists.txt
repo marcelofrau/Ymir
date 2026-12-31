@@ -1,7 +1,10 @@
 ## Create the executable target
 add_executable(ymir-sdl3-tests
     src/util/stdio_suppress_tests.cpp
+    src/platform/uwp/protocol_parse_tests.cpp
+    src/platform/uwp/rest_probe_helpers_tests.cpp
     src/platform/uwp/shell/audio_cube_tests.cpp
+    src/platform/uwp/shell/cover_cache_helpers_tests.cpp
     src/platform/uwp/shell/dot_matrix_tests.cpp
     src/platform/uwp/shell/layout_tests.cpp
     src/platform/uwp/shell/marquee_tests.cpp
