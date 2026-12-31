@@ -1,118 +1,202 @@
 <#
 .SYNOPSIS
-    Installs (and optionally launches) the Ymir UWP package on an Xbox in Dev Mode through the Device Portal REST API.
+    Installs the newest Ymir UWP .msix on an Xbox in Dev Mode
+    through the Device Portal (:11443) and launches it.
 
 .DESCRIPTION
-    Requires PowerShell 7+ (uses -Form and -SkipCertificateCheck).
+    Credentials and console IP come from parameters, environment variables, or a
+    gitignored .env at the repo root (XBOX_IP, XBOX_PORT, XBOX_USER, XBOX_PASS),
+    with backwards-compatible fallback to scripts/uwp/xbox.env. Never commit .env.
 
-    Connection settings come from scripts/uwp/xbox.env (gitignored). Copy xbox.env.example to xbox.env and fill in:
-        XBOX_IP=192.168.0.50
-        XBOX_USER=devportal-user
-        XBOX_PASS=devportal-password
-
-    The Device Portal listens on https://<XBOX_IP>:11443 with a self-signed TLS certificate. The username and
-    password are the ones configured in Dev Home -> Remote Access settings.
-
-    What the script does:
-    1. Finds the newest .msix built by scripts/uwp/build.ps1 for the selected configuration.
-    2. GET /api/os/info to obtain the CSRF-Token cookie (required for POST requests).
-    3. POST /api/app/packagemanager/package?package=<msix name> with the .msix AND its dependency packages
-       (Dependencies/x64/Microsoft.VCLibs*.appx) in the same multipart form.
-    4. Polls GET /api/app/packagemanager/state until the installation finishes.
-    5. With -Launch, starts the app through POST /api/taskmanager/app.
-
-.PARAMETER Configuration
-    Debug or Release; must match what was built.
-
-.PARAMETER Launch
-    Launch the app after installing it. Note that launching through the Device Portal is equivalent to launching
-    from the tile (no debugger attached), which is the realistic test.
+    Tip: the real cold-start test is launching from the Dev Home tile with no
+    debugger attached; this script's launch is a convenience, not that test.
 
 .EXAMPLE
-    pwsh scripts/uwp/deploy-xbox.ps1 -Configuration Release -Launch
+    pwsh -NoProfile -File scripts/uwp/deploy-xbox.ps1
+    pwsh -NoProfile -File scripts/uwp/deploy-xbox.ps1 -Build
+    pwsh -NoProfile -File scripts/uwp/deploy-xbox.ps1 -Build -Configuration Debug -CleanInstall
+    pwsh -NoProfile -File scripts/uwp/deploy-xbox.ps1 -NoLaunch
 #>
+[CmdletBinding()]
 param(
+    [string]$XboxIp = $env:XBOX_IP,
+    [int]$PortalPort = 11443,
+    [string]$User = $env:XBOX_USER,
+    [string]$Pass = $env:XBOX_PASS,
     [ValidateSet('Debug', 'Release')][string]$Configuration = 'Release',
-    [switch]$Launch
+    [string]$PackagePath = '',
+    [switch]$Build,
+    [switch]$NoBump,
+    [switch]$Launch,
+    [switch]$NoLaunch,
+    [switch]$CleanInstall
 )
 
 $ErrorActionPreference = 'Stop'
-
-if ($PSVersionTable.PSVersion.Major -lt 7) {
-    throw 'This script requires PowerShell 7 or later (run it with pwsh).'
-}
+Set-StrictMode -Version Latest
 
 . (Join-Path $PSScriptRoot 'common.ps1')
-$packageName = 'Ymir.SaturnEmulator.UWP' # must match Ymir_UWP_PACKAGE_NAME in apps/ymir-sdl3/uwp/UWPPackaging.cmake
 
-# ── Load xbox.env ──
-$envPath = Join-Path $PSScriptRoot 'xbox.env'
-if (!(Test-Path $envPath)) { throw "Missing $envPath (copy xbox.env.example and fill it in)" }
-$cfg = @{}
-Get-Content $envPath | Where-Object { $_ -match '^\s*[^#].*=' } | ForEach-Object {
-    $kv = $_ -split '=', 2
-    $cfg[$kv[0].Trim()] = $kv[1].Trim()
-}
-foreach ($key in 'XBOX_IP', 'XBOX_USER', 'XBOX_PASS') {
-    if (!$cfg[$key]) { throw "$envPath is missing $key" }
-}
-$baseUri = "https://$($cfg.XBOX_IP):11443"
-$credential = [pscredential]::new($cfg.XBOX_USER, (ConvertTo-SecureString $cfg.XBOX_PASS -AsPlainText -Force))
-$common = @{ Credential = $credential; Authentication = 'Basic'; SkipCertificateCheck = $true }
+$pkgName = 'Ymir.SaturnEmulator.UWP'
+$root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 
-# ── Locate the package ──
-$pkg = Find-YmirUwpPackage -Configuration $Configuration
-if (!$pkg) { throw "No package found; run scripts/uwp/build.ps1 -Configuration $Configuration" }
-$msix = $pkg.Msix
-$deps = $pkg.Dependencies
-Write-Host "Package:    $($msix.FullName)" -ForegroundColor Cyan
-$deps | ForEach-Object { Write-Host "Dependency: $($_.FullName)" -ForegroundColor Cyan }
-
-# ── CSRF token ──
-Write-Host "=== Connecting to $baseUri ===" -ForegroundColor Cyan
-$null = Invoke-RestMethod -Uri "$baseUri/api/os/info" -Method GET -SessionVariable session @common
-$csrf = $session.Cookies.GetCookies($baseUri) | Where-Object Name -eq 'CSRF-Token' | Select-Object -First 1
-$headers = @{}
-if ($csrf) { $headers['X-CSRF-Token'] = $csrf.Value }
-
-# ── Install ──
-Write-Host '=== Uploading package ===' -ForegroundColor Cyan
-$form = @{ $msix.Name = $msix }
-foreach ($dep in $deps) { $form[$dep.Name] = $dep }
-$installUri = "$baseUri/api/app/packagemanager/package?package=$([uri]::EscapeDataString($msix.Name))"
-$null = Invoke-RestMethod -Uri $installUri -Method POST -Form $form -Headers $headers -WebSession $session @common
-
-Write-Host '=== Waiting for installation ===' -ForegroundColor Cyan
-$deadline = (Get-Date).AddMinutes(5)
-while ($true) {
-    Start-Sleep -Seconds 2
-    $response = Invoke-WebRequest -Uri "$baseUri/api/app/packagemanager/state" -Method GET -Headers $headers `
-        -WebSession $session -SkipHttpErrorCheck @common
-    if ($response.StatusCode -eq 200) {
-        $state = $response.Content | ConvertFrom-Json
-        if ($state.Success -eq $false -or ($state.Code -and $state.Code -ne 0)) {
-            throw "Installation failed: $($response.Content)"
+# Load .env from repo root (preferred) and fall back to legacy scripts/uwp/xbox.env
+foreach ($envFile in @((Join-Path $root '.env'), (Join-Path $PSScriptRoot 'xbox.env'))) {
+    if (-not (Test-Path $envFile)) { continue }
+    foreach ($line in Get-Content $envFile) {
+        if ($line -match '^\s*([^#=]+?)\s*=\s*(.*)\s*$') {
+            $k = $Matches[1].Trim()
+            $v = $Matches[2].Trim().Trim('"').Trim("'")
+            if ($k -eq 'XBOX_IP' -and -not $XboxIp) { $XboxIp = $v }
+            if ($k -eq 'XBOX_PORT' -and $v -and -not $PSBoundParameters.ContainsKey('PortalPort')) { $PortalPort = [int]$v }
+            if ($k -eq 'XBOX_USER' -and -not $User) { $User = $v }
+            if ($k -eq 'XBOX_PASS' -and -not $Pass) { $Pass = $v }
         }
-        break
     }
-    if ($response.StatusCode -ne 204) {
-        throw "Unexpected installation state response $($response.StatusCode): $($response.Content)"
-    }
-    if ((Get-Date) -gt $deadline) { throw 'Timed out waiting for the installation to finish' }
 }
-Write-Host 'Installed.' -ForegroundColor Green
+if (-not $XboxIp) { throw 'Provide -XboxIp or set XBOX_IP in .env (copy from .env.example).' }
 
-if (!$Launch) { return }
+if ($Build) {
+    $buildArgs = @{ Configuration = $Configuration }
+    if ($NoBump) { $buildArgs['NoBump'] = $true }
+    & (Join-Path $PSScriptRoot 'build.ps1') @buildArgs
+    if ($LASTEXITCODE -ne 0) { throw "Build failed ($LASTEXITCODE)" }
+}
 
-# ── Launch ──
-$packages = Invoke-RestMethod -Uri "$baseUri/api/app/packagemanager/packages" -Method GET -Headers $headers `
-    -WebSession $session @common
-$pkg = $packages.InstalledPackages | Where-Object { $_.PackageFullName -like "$packageName*" } | Select-Object -First 1
-if (!$pkg) { throw "Installed package $packageName not found in the package list" }
+if ($PackagePath) {
+    if (-not (Test-Path -LiteralPath $PackagePath)) { throw "Package not found: $PackagePath" }
+    $msix = Get-Item -LiteralPath $PackagePath
+} else {
+    $found = Find-YmirUwpPackage -Configuration $Configuration
+    if (-not $found) {
+        throw "No Ymir UWP package found for $Configuration; run scripts/uwp/build.ps1 -Configuration $Configuration first."
+    }
+    $msix = $found.Msix
+}
 
-$toBase64 = { param($s) [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($s)) }
-$appId = & $toBase64 $pkg.PackageRelativeId
-$fullName = & $toBase64 $pkg.PackageFullName
-$launchUri = "$baseUri/api/taskmanager/app?appid=$([uri]::EscapeDataString($appId))&package=$([uri]::EscapeDataString($fullName))"
-$null = Invoke-RestMethod -Uri $launchUri -Method POST -Headers $headers -WebSession $session @common
-Write-Host "Launched $($pkg.PackageFullName)" -ForegroundColor Green
+$base = "https://${XboxIp}:${PortalPort}"
+$auth = if ($User) { @('-u', "${User}:${Pass}") } else { @() }
+
+Write-Host "Connecting to Device Portal at $base ..." -ForegroundColor Cyan
+$hdr = (& curl.exe -s -k --connect-timeout 10 @auth -D - -o NUL "$base/api/os/info") -join "`n"
+if ($hdr -notmatch 'HTTP/[\d.]+\s+200') {
+    throw "Failed to reach Device Portal at $base (check Xbox Dev Mode, IP, and credentials). Response: $($hdr -split "`n" | Select-Object -First 1)"
+}
+$csrf = if ($hdr -match 'CSRF-Token=([^;\r\n]+)') { $Matches[1] } else { '' }
+$csrfArgs = if ($csrf) { @('-H', "X-CSRF-Token: $csrf", '-H', "Cookie: CSRF-Token=$csrf") } else { @() }
+
+# Terminate any running Ymir instance cleanly before uploading.
+try {
+    $procsJson = (& curl.exe -s -k @auth "$base/api/resourcemanager/processes") -join "`n"
+    if ($procsJson) {
+        $procs = ($procsJson | ConvertFrom-Json).Processes
+        $running = $procs | Where-Object {
+            ($null -ne $_.PSObject.Properties['PackageFullName'] -and $_.PackageFullName -like "${pkgName}_*")
+        } | Select-Object -First 1
+        if ($running) {
+            Write-Host "Stopping running instance: $($running.PackageFullName) ..." -ForegroundColor DarkGray
+            $b64Stop = [Uri]::EscapeDataString([Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($running.PackageFullName)))
+            & curl.exe -s -k @auth @csrfArgs -X DELETE "$base/api/taskmanager/app?package=$b64Stop" | Out-Null
+            Start-Sleep -Seconds 1
+        }
+    }
+} catch {
+    Write-Warning "Could not check/stop running instance (continuing): $_"
+}
+
+if ($CleanInstall) {
+    $pkgsJson = ((& curl.exe -s -k @auth "$base/api/app/packagemanager/packages") -join "`n") | ConvertFrom-Json
+    $existing = $pkgsJson.InstalledPackages | Where-Object {
+        $null -ne $_.PSObject.Properties['PackageFullName'] -and $_.PackageFullName -like "${pkgName}_*"
+    } | Select-Object -First 1
+    if ($existing) {
+        Write-Host "CleanInstall: uninstalling $($existing.PackageFullName) ..." -ForegroundColor Yellow
+        $oldEnc = [Uri]::EscapeDataString($existing.PackageFullName)
+        & curl.exe -s -k @auth @csrfArgs -X DELETE "$base/api/app/packagemanager/package?package=$oldEnc" | Out-Null
+        Start-Sleep -Seconds 2
+    }
+}
+
+function Wait-DeployState {
+    param([int]$MaxSeconds = 120, [switch]$AllowInUse)
+    for ($i = 0; $i -lt $MaxSeconds; $i++) {
+        Start-Sleep -Seconds 1
+        $raw = (& curl.exe -s -k -w "`nHTTP_CODE:%{http_code}" @auth "$base/api/app/packagemanager/state") -join "`n"
+        if ($raw -match 'HTTP_CODE:204') { continue }
+        if ($raw -match 'HTTP_CODE:200') {
+            $body = ($raw -replace "`nHTTP_CODE:.*$", '').Trim()
+            if (-not $body) { return 'ok' }
+            $state = $body | ConvertFrom-Json
+            if ($null -ne $state.PSObject.Properties['Success'] -and $state.Success -eq $true) {
+                return 'ok'
+            }
+            $reason = if ($null -ne $state.PSObject.Properties['Reason']) { [string]$state.Reason } else { $body }
+            if ($AllowInUse -and ($reason -match '0x80073D02' -or $state.Code -eq -2147009278)) {
+                return 'in-use'
+            }
+            throw "Device Portal install failed: $reason"
+        }
+    }
+    return 'timeout'
+}
+
+# 1. Install x64 framework dependencies sequentially before the main MSIX.
+$depsDir = Join-Path $msix.Directory.FullName 'Dependencies\x64'
+if (Test-Path $depsDir) {
+    $deps = @(Get-ChildItem $depsDir -Filter '*.appx' | Sort-Object Name)
+    foreach ($dep in $deps) {
+        Write-Host "Ensuring dependency: $($dep.Name) ..." -ForegroundColor DarkGray
+        $depEnc = [Uri]::EscapeDataString($dep.Name)
+        $depOut = (& curl.exe -s -k -w "`nHTTP_CODE:%{http_code}" @auth @csrfArgs -X POST "$base/api/app/packagemanager/package?package=$depEnc" -F "file=@$($dep.FullName);filename=$($dep.Name)") -join "`n"
+        if ($depOut -notmatch 'HTTP_CODE:20[02]') {
+            Write-Warning "Dependency upload $($dep.Name) returned: $($depOut.Trim())"
+            continue
+        }
+        $depRes = Wait-DeployState -MaxSeconds 30 -AllowInUse
+        if ($depRes -eq 'in-use') {
+            Write-Host "  already installed (in use by shell), skipped." -ForegroundColor DarkGray
+        } elseif ($depRes -eq 'ok') {
+            Write-Host "  installed." -ForegroundColor DarkGray
+        }
+    }
+}
+
+# 2. Upload the main MSIX as a single-file multipart POST.
+$sizeMb = [math]::Round($msix.Length / 1MB, 2)
+Write-Host "Uploading $($msix.Name) ($sizeMb MB) to $base ..." -ForegroundColor Cyan
+$name = [Uri]::EscapeDataString($msix.Name)
+$out = (& curl.exe -s -k -w "`nHTTP_CODE:%{http_code}" @auth @csrfArgs -X POST "$base/api/app/packagemanager/package?package=$name" -F "file=@$($msix.FullName);filename=$($msix.Name)") -join "`n"
+if ($out -notmatch 'HTTP_CODE:20[02]') {
+    throw "Upload failed: $out"
+}
+
+$ver = if ($msix.Name -match '_(\d+\.\d+\.\d+\.\d+)_') { $Matches[1] } else { '' }
+Write-Host "Waiting for $pkgName $ver to register ..." -ForegroundColor Cyan
+Wait-DeployState -MaxSeconds 120 | Out-Null
+
+$pkg = $null
+for ($i = 0; $i -lt 30 -and -not $pkg; $i++) {
+    $json = ((& curl.exe -s -k @auth "$base/api/app/packagemanager/packages") -join "`n") | ConvertFrom-Json
+    $pkg = $json.InstalledPackages | Where-Object {
+        if ($ver) { $_.PackageFullName -like "${pkgName}_${ver}_*" }
+        else { $_.Name -eq $pkgName -or $_.PackageFullName -like "${pkgName}_*" }
+    } | Select-Object -First 1
+    if (-not $pkg) { Start-Sleep -Seconds 1 }
+}
+if (-not $pkg) {
+    throw "Package $pkgName $ver did not show up in the installed list."
+}
+Write-Host "Installed: $($pkg.PackageFullName)" -ForegroundColor Green
+
+$shouldLaunch = $Launch -or (-not $NoLaunch)
+if ($shouldLaunch) {
+    $appId = [Uri]::EscapeDataString([Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($pkg.PackageRelativeId)))
+    $pfn = [Uri]::EscapeDataString([Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($pkg.PackageFullName)))
+    $launchOut = (& curl.exe -s -k -w "`nHTTP_CODE:%{http_code}" @auth @csrfArgs -H 'Content-Length: 0' -X POST "$base/api/taskmanager/app?appid=$appId&package=$pfn") -join "`n"
+    if ($launchOut -match 'HTTP_CODE:20[024]') {
+        Write-Host 'Launched (also test a cold start from the Dev Home tile with no debugger).' -ForegroundColor Green
+    } else {
+        Write-Warning "Installed OK, but remote launch returned: $($launchOut.Trim())"
+        Write-Host 'Launch Ymir once from the Xbox Dev Home tile to register it for your active user.' -ForegroundColor Yellow
+    }
+}
