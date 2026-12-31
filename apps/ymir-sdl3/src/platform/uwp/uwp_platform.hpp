@@ -77,4 +77,30 @@ std::vector<std::string> GetRecentLogLines(std::size_t maxLines = 200);
 /// @brief Returns the console/host's local IPv4 addresses (for displaying the REST diagnostic probe URL).
 std::vector<std::string> GetLocalIPv4Addresses();
 
+/// @brief Result of inspecting the UWP URI protocol activation that launched the app.
+struct ProtocolActivation {
+    std::filesystem::path discPath;
+    std::string launchOnExit;
+    bool forceExit = false;
+};
+
+/// @brief Extracts a disc image path from a UWP protocol `cmd` query value (e.g. `ymir.exe "E:\Games\Game.chd"`).
+std::string ParseProtocolCommandLine(std::string_view cmd);
+
+/// @brief Captures cold-start UWP protocol activation via AppInstance::GetActivatedEventArgs() and hooks
+/// CoreApplicationView::Activated (warm launches) and CoreApplication::Suspending (Guide Quit return to frontend).
+ProtocolActivation InitializeProtocolActivation();
+
+/// @brief Returns true when the app was started via URI protocol with a disc image path.
+bool WasLaunchedWithProtocolDisc();
+
+/// @brief Returns true when a frontend `launchOnExit` URI is active.
+bool HasLaunchOnExit();
+
+/// @brief Consumes a disc path received from a warm protocol re-activation while the app was already running.
+std::filesystem::path TakePendingProtocolDisc();
+
+/// @brief Launches the `launchOnExit` frontend URI (if set), waits briefly for completion, and exits the app.
+void ReturnToFrontendOnExit();
+
 } // namespace platform::uwp

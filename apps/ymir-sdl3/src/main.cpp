@@ -53,6 +53,16 @@ int main(int argc, char **argv) {
     // Draw to the whole screen instead of the TV-safe area on Xbox
     platform::uwp::UseFullCoreWindowBounds();
     platform::uwp::Trace("[Ymir boot] core window bounds set");
+
+    const platform::uwp::ProtocolActivation protocolActivation = platform::uwp::InitializeProtocolActivation();
+    if (protocolActivation.forceExit) {
+        return 0;
+    }
+    struct ProtocolExitGuard {
+        ~ProtocolExitGuard() {
+            platform::uwp::ReturnToFrontendOnExit();
+        }
+    } protocolExitGuard{};
 #endif
 
 #if defined(_WIN32)
@@ -92,6 +102,11 @@ int main(int argc, char **argv) {
             fmt::println("{}", options.help());
             return 0;
         }
+#if YMIR_PLATFORM_UWP
+        if (progOpts.gameDiscPath.empty() && !protocolActivation.discPath.empty()) {
+            progOpts.gameDiscPath = protocolActivation.discPath;
+        }
+#endif
 
         util::RegisterExceptionHandler(enableAllExceptions);
 

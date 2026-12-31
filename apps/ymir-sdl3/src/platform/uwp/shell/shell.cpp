@@ -4,6 +4,7 @@
 
 #include <platform/uwp/shell/dot_matrix.hpp>
 #include <platform/uwp/shell/file_system.hpp>
+#include <platform/uwp/uwp_platform.hpp>
 
 #include <app/events/emu_event_factory.hpp>
 #include <app/imgui_data.hpp>
@@ -110,8 +111,14 @@ void Shell::Init() {
     m_music.SetVolume(m_config.musicVolume);
 
     if (IsActive()) {
-        ShowHome();
-        m_music.PlaySfx(Sfx::Boot);
+        if (platform::uwp::WasLaunchedWithProtocolDisc() && !m_context.state.loadedDiscImagePath.empty() &&
+            !m_context.iplRomPath.empty()) {
+            m_music.PlaySfx(Sfx::Boot);
+            EnterGame();
+        } else {
+            ShowHome();
+            m_music.PlaySfx(Sfx::Boot);
+        }
     }
 }
 
@@ -1016,6 +1023,11 @@ void Shell::Draw() {
 
     if (m_discLoaded.exchange(false)) {
         EnterGame();
+    }
+    if (m_screen != Screen::InGame) {
+        if (const auto warmDisc = platform::uwp::TakePendingProtocolDisc(); !warmDisc.empty()) {
+            LaunchGame(warmDisc);
+        }
     }
     ProcessDiscLoadFailure();
     ProcessPickedBios();

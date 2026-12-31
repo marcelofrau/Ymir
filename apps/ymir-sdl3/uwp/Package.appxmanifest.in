@@ -57,6 +57,14 @@
         <uap:SplashScreen Image="Assets\SplashScreen.png" BackgroundColor="#000000" />
       </uap:VisualElements>
 
+      <Extensions>
+        <uap:Extension Category="windows.protocol">
+          <uap:Protocol Name="ymir">
+            <uap:DisplayName>Ymir</uap:DisplayName>
+          </uap:Protocol>
+        </uap:Extension>
+      </Extensions>
+
     </Application>
   </Applications>
 

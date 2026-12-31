@@ -10,6 +10,8 @@
 #include "file_system.hpp"
 #include "shell_log.hpp"
 
+#include <platform/uwp/uwp_platform.hpp>
+
 #include <app/events/emu_event_factory.hpp>
 #include <app/events/gui_event_factory.hpp>
 #include <app/profile.hpp>
@@ -614,6 +616,10 @@ OverlayScreen Shell::BuildPauseScreen() {
     page.rows.push_back(OverlayRow::Action("Original GUI",
                                            "Switch to the original desktop interface. Press View to return.",
                                            [this] { SwitchToDesktop(); }));
+    if (platform::uwp::HasLaunchOnExit()) {
+        page.rows.push_back(OverlayRow::Action("Exit to Frontend", "Close Ymir and return to the frontend.",
+                                               [this] { Quit(); }));
+    }
     screen.pages.push_back(std::move(page));
     return screen;
 }

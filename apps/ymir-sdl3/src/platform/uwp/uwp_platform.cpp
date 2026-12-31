@@ -2,28 +2,41 @@
 
 #include <SDL3/SDL_filesystem.h>
 #include <SDL3/SDL_stdinc.h>
+#include <SDL3/SDL_timer.h>
 
 // C++/WinRT conflicts with the GetCurrentTime macro from the Windows headers
 #ifdef GetCurrentTime
     #undef GetCurrentTime
 #endif
+#include <winrt/Windows.ApplicationModel.Activation.h>
+#include <winrt/Windows.ApplicationModel.Core.h>
+#include <winrt/Windows.ApplicationModel.h>
 #include <winrt/Windows.Foundation.Collections.h>
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Networking.Connectivity.h>
 #include <winrt/Windows.Networking.h>
 #include <winrt/Windows.Storage.Pickers.h>
 #include <winrt/Windows.Storage.h>
+#include <winrt/Windows.System.h>
+#include <winrt/Windows.UI.Core.h>
 #include <winrt/Windows.UI.ViewManagement.h>
 
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cctype>
 #include <cstdio>
 #include <deque>
 #include <fstream>
+#include <iomanip>
 #include <memory>
 #include <mutex>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <system_error>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include <fmt/format.h>
@@ -476,6 +489,267 @@ std::vector<std::string> GetLocalIPv4Addresses() {
     } catch (...) {
     }
     return result;
+}
+
+// -----------------------------------------------------------------------------
+// URI Protocol Activation (LaunchPass, RetroPass, ES-DE)
+
+namespace {
+
+std::mutex g_protocolMutex;
+std::string g_launchOnExit;
+std::filesystem::path g_pendingWarmDisc;
+std::atomic<bool> g_launchedWithProtocolDisc{false};
+std::atomic<bool> g_windowVisible{true};
+
+bool IsValidLaunchUri(std::string_view uri) {
+    if (uri.empty()) {
+        return false;
+    }
+    const std::size_t colon = uri.find(':');
+    if (colon == std::string_view::npos || colon == 0) {
+        return false;
+    }
+    if (!std::isalpha(static_cast<unsigned char>(uri[0]))) {
+        return false;
+    }
+    for (std::size_t i = 1; i < colon; ++i) {
+        const unsigned char c = static_cast<unsigned char>(uri[i]);
+        if (!std::isalnum(c) && c != '+' && c != '-' && c != '.') {
+            return false;
+        }
+    }
+    for (unsigned char c : uri) {
+        if (c <= 0x20 || c == 0x7F) {
+            return false;
+        }
+    }
+    return true;
+}
+
+std::filesystem::path PathFromUtf8(std::string_view utf8) {
+    return std::filesystem::path{std::u8string{utf8.begin(), utf8.end()}};
+}
+
+void ApplyProtocolArgs(const winrt::Windows::ApplicationModel::Activation::IActivatedEventArgs &args,
+                       ProtocolActivation &out, bool isWarm) {
+    using namespace winrt::Windows::ApplicationModel::Activation;
+    using namespace winrt::Windows::ApplicationModel::Core;
+    if (!args || args.Kind() != ActivationKind::Protocol) {
+        return;
+    }
+    try {
+        const auto protocolArgs = args.as<ProtocolActivatedEventArgs>();
+        const auto query = protocolArgs.Uri().QueryParsed();
+        bool sawCmd = false;
+        bool sawExit = false;
+        std::string discStr;
+        std::string exitStr;
+        for (uint32_t i = 0; i < query.Size(); ++i) {
+            const auto entry = query.GetAt(i);
+            const auto name = entry.Name();
+            if (name == L"forceExit") {
+                out.forceExit = true;
+                CoreApplication::Exit();
+                return;
+            } else if (name == L"cmd") {
+                sawCmd = true;
+                discStr = ParseProtocolCommandLine(to_string(entry.Value()));
+            } else if (name == L"launchOnExit") {
+                sawExit = true;
+                const std::string val = to_string(entry.Value());
+                if (IsValidLaunchUri(val)) {
+                    exitStr = val;
+                }
+            }
+        }
+        {
+            std::scoped_lock lk{g_protocolMutex};
+            if (sawExit) {
+                g_launchOnExit = exitStr;
+            } else if (sawCmd) {
+                g_launchOnExit.clear();
+            }
+            if (isWarm && !discStr.empty()) {
+                g_pendingWarmDisc = PathFromUtf8(discStr);
+            }
+        }
+        if (!discStr.empty()) {
+            out.discPath = PathFromUtf8(discStr);
+            Trace(fmt::format("[Ymir protocol] cmd disc: {}", discStr));
+        }
+        if (!exitStr.empty()) {
+            out.launchOnExit = exitStr;
+            Trace(fmt::format("[Ymir protocol] launchOnExit: {}", exitStr));
+        }
+    } catch (...) {
+    }
+}
+
+} // namespace
+
+std::string ParseProtocolCommandLine(std::string_view cmd) {
+    if (cmd.empty() || cmd.find('\0') != std::string_view::npos) {
+        return {};
+    }
+    static constexpr std::array<std::string_view, 2> kValueOptions{"-p", "--profile"};
+    std::istringstream stream{std::string{cmd}};
+    std::vector<std::string> args;
+    for (std::string token; stream >> std::quoted(token, '"', '\0');) {
+        if (!token.empty()) {
+            args.push_back(std::move(token));
+        }
+    }
+    if (args.empty()) {
+        return {};
+    }
+    std::string firstLower = args.front();
+    std::transform(firstLower.begin(), firstLower.end(), firstLower.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (firstLower.ends_with(".exe") || firstLower == "ymir" || firstLower == "ymir-sdl3") {
+        args.erase(args.begin());
+    }
+    std::string path;
+    bool afterDoubleDash = false;
+    for (std::size_t i = 0; i < args.size(); ++i) {
+        const std::string &arg = args[i];
+        if (!afterDoubleDash) {
+            if (arg == "--") {
+                afterDoubleDash = true;
+                continue;
+            }
+            if (arg.starts_with("--disc=")) {
+                return arg.substr(7);
+            }
+            if (arg.starts_with("--exec=")) {
+                return arg.substr(7);
+            }
+            if (arg == "-d" || arg == "--disc" || arg == "-e" || arg == "--exec") {
+                if (i + 1 < args.size()) {
+                    return args[i + 1];
+                }
+                continue;
+            }
+            if (arg.starts_with("-")) {
+                if (std::find(kValueOptions.begin(), kValueOptions.end(), arg) != kValueOptions.end()) {
+                    ++i;
+                }
+                continue;
+            }
+        }
+        if (!path.empty()) {
+            path += ' ';
+        }
+        path += arg;
+    }
+    return path;
+}
+
+ProtocolActivation InitializeProtocolActivation() {
+    using namespace winrt::Windows::ApplicationModel;
+    using namespace winrt::Windows::ApplicationModel::Core;
+    using namespace winrt::Windows::UI::Core;
+
+    ProtocolActivation result{};
+    try {
+        if (const auto args = AppInstance::GetActivatedEventArgs()) {
+            ApplyProtocolArgs(args, result, false);
+        }
+    } catch (...) {
+    }
+    g_launchedWithProtocolDisc.store(!result.discPath.empty(), std::memory_order_release);
+
+    // Track window visibility so OnSuspending only returns to frontend when closing (Guide -> Quit),
+    // not when merely switching to Xbox Home (which hides the window first).
+    try {
+        if (const auto window = CoreWindow::GetForCurrentThread()) {
+            g_windowVisible.store(window.Visible(), std::memory_order_release);
+            window.VisibilityChanged([](auto &&, const VisibilityChangedEventArgs &args) {
+                g_windowVisible.store(args.Visible(), std::memory_order_release);
+            });
+        }
+    } catch (...) {
+    }
+
+    try {
+        if (const auto view = CoreApplication::GetCurrentView()) {
+            view.Activated([](const CoreApplicationView &, const Activation::IActivatedEventArgs &args) {
+                ProtocolActivation warm{};
+                ApplyProtocolArgs(args, warm, true);
+            });
+        }
+    } catch (...) {
+    }
+
+    try {
+        CoreApplication::Suspending([](const IInspectable &, const SuspendingEventArgs &args) {
+            if (!g_windowVisible.load(std::memory_order_acquire)) {
+                return;
+            }
+            std::string target;
+            {
+                std::scoped_lock lk{g_protocolMutex};
+                target = std::exchange(g_launchOnExit, {});
+            }
+            if (target.empty()) {
+                return;
+            }
+            const auto deferral = args.SuspendingOperation().GetDeferral();
+            try {
+                auto launch = winrt::Windows::System::Launcher::LaunchUriAsync(Uri{to_hstring(target)});
+                launch.Completed([deferral](auto &&, auto &&) { deferral.Complete(); });
+            } catch (...) {
+                deferral.Complete();
+            }
+        });
+    } catch (...) {
+    }
+
+    return result;
+}
+
+bool WasLaunchedWithProtocolDisc() {
+    return g_launchedWithProtocolDisc.load(std::memory_order_acquire);
+}
+
+bool HasLaunchOnExit() {
+    std::scoped_lock lk{g_protocolMutex};
+    return !g_launchOnExit.empty();
+}
+
+std::filesystem::path TakePendingProtocolDisc() {
+    std::scoped_lock lk{g_protocolMutex};
+    return std::exchange(g_pendingWarmDisc, {});
+}
+
+void ReturnToFrontendOnExit() {
+    std::string target;
+    {
+        std::scoped_lock lk{g_protocolMutex};
+        target = std::exchange(g_launchOnExit, {});
+    }
+    if (target.empty()) {
+        return;
+    }
+    Trace(fmt::format("[Ymir protocol] returning to frontend: {}", target));
+    try {
+        auto done = std::make_shared<std::atomic<bool>>(false);
+        auto launch = winrt::Windows::System::Launcher::LaunchUriAsync(Uri{to_hstring(target)});
+        launch.Completed([done](auto &&, auto &&) {
+            done->store(true, std::memory_order_release);
+            winrt::Windows::ApplicationModel::Core::CoreApplication::Exit();
+        });
+        const Uint64 deadline = SDL_GetTicks() + 3000;
+        const auto window = winrt::Windows::UI::Core::CoreWindow::GetForCurrentThread();
+        while (!done->load(std::memory_order_acquire) && SDL_GetTicks() < deadline) {
+            if (window) {
+                window.Dispatcher().ProcessEvents(winrt::Windows::UI::Core::CoreProcessEventsOption::ProcessAllIfPresent);
+            }
+            SDL_Delay(10);
+        }
+    } catch (...) {
+    }
+    winrt::Windows::ApplicationModel::Core::CoreApplication::Exit();
 }
 
 } // namespace platform::uwp
