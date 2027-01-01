@@ -3,6 +3,10 @@
 > Documento de referência do port. O passo a passo de execução fica em [HANDOFF.md](HANDOFF.md).
 > Última atualização: 2026-10-24 (baseado no upstream Ymir 0.4.2, `8cdf0a53`).
 
+## 0. URI frontend integration
+
+The UWP package registers `ymir:` for LaunchPass/RetroPass/ES-DE-style activation. Frontends should use the documented `cmd`, `launchOnExit`, and `forceExit` parameters and percent-encode every complete query value. See [URI_PROTOCOL.md](URI_PROTOCOL.md) for the contract, accepted command forms, lifecycle behavior, and limitations.
+
 ## 1. Objetivo
 
 Rodar o frontend `ymir-sdl3` do Ymir (emulador de Sega Saturn) como app **UWP** num **Xbox Series X|S em Dev Mode**,
