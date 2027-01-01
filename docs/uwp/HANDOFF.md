@@ -17,13 +17,13 @@
 > | **File picker** | Shell tem navegador próprio com drives, pastas e filtros de imagem/BIOS. Enumeração de drives e pastas agora roda em background com estado de carregamento; compilado em 2026-10-24, falta validar responsividade no Xbox. Os diálogos da GUI desktop continuam separados |
 > | **Emulação de verdade** | ✅ **Validada em hardware real a 60 fps (`Release`/`RelWithDebInfo`), incluindo CD físico de Saturn com áudio Redbook!** Testados: BIOS US v1.00, *Sonic Jam* (`.cue`), *Road Rash* (`.chd`), *Sega Rally Championship Plus* (`.cue`), *Sonic R* (`.cue`) e ***Sonic R* em CD físico** direto do drive óptico `PLDS DG-6M5S` (com Redbook CD-DA Tracks 2/3/5/6 confirmado pelo usuário, `99.98%` hit-rate, `4.78x` = `823.9 KB/s`, `60 fps`) |
 > | **Última validação da emulação** | **2026-12-25 (build `0.4.4.1433`)** — *Sonic R* em CD físico validado ao vivo em gameplay com áudio Redbook CD-DA confirmado (`peakInput16=31651`, `peakExts16=31651`, `2.388` setores CDDA, `slot16/17Level=6`, `0` underruns XAudio2) a `60 fps` (`100.1%`, `vdp2=60fps`, `gui=59.94fps`, `gui p99=16.94ms`, `present p99=16.37ms`, `emu p99=16.70ms`). Drive óptico: `99.98%` hit-rate (`804` LRU + `4.354` prefetch hits, apenas `1` sync miss em `24.3 MB` lidos), `823.9 KB/s` (`4.78x`), `avgReadCdMs=66.77ms`, `0` erros SCSI em `519` comandos. Probe 1 vs 24 setores provou igualdade bit-a-bit em dados (`LBA 28`, `24/24`) e áudio CD-DA (`LBA 7345`). Catálogo: `18/18` capas e descrições prontas (`skippedFiles=0`). Servidor REST probe (`Winsock2`, porta fixa `8765`) 100% operacional |
-> | **Versão / Build number** | Base upstream **0.4.4** (`e12c8689`) + build number em `apps/ymir-sdl3/uwp/build_number.txt` (atualmente **`1440`** → pacote **`0.4.4.1440`**). **`build.ps1` incrementa sozinho a cada build** (volta atrás se falhar; `-NoBump` mantém) e guarda só os 2 últimos pacotes por configuração; `package.ps1` faz o mesmo em `out/dist`. F5 no VS não incrementa |
-> | **Primeira release** | Publicada em 2026-10-24: [Ymir UWP 0.4.2.1](https://github.com/marcelofrau/Ymir/releases/tag/uwp-v0.4.2.1). CI run `40088545710` verde; inclui ZIP principal, símbolos e notas em inglês. O ZIP inclui `Microsoft.VCLibs.x64.14.00.appx` em `Dependencies/x64/`; SHA-256: `675334878027bde884927b723e9c7864e910e7633acd97ce41bc3cdcc3ff2b83` |
-> | **Próximo teste do usuário** | Nenhum bloqueante. Ainda sem teste: CD block LLE com CD físico e build desktop completo |
-> | **HEAD** | `main`, tag `uwp-v0.4.4.1440` (release de bugfix do CD físico) |
+> | **Versão / Build number** | Base upstream **0.4.4** (`e12c8689`) + build number em `apps/ymir-sdl3/uwp/build_number.txt` (atualmente **`1441`** → pacote **`0.4.4.1441`**). **`build.ps1` incrementa sozinho a cada build** (volta atrás se falhar; `-NoBump` mantém) e guarda só os 2 últimos pacotes por configuração; `package.ps1` faz o mesmo em `out/dist`. F5 no VS não incrementa |
+> | **Última release** | `uwp-v0.4.4.1440` publicada em 2026-12-26. A candidata `0.4.4.1441` adiciona ativação por URI `ymir:`, testes dedicados do port, CI dos helpers UWP e scripts modernizados de deploy/controle local |
+> | **Próximo teste do usuário** | Validação da candidata `1441` concluída no Xbox sem regressões relatadas. Ainda sem teste: CD block LLE com CD físico e build desktop completo |
+> | **HEAD** | `uwp/main`, candidato `0.4.4.1441` baseado nos commits de URI, testes e scripts posteriores à tag `uwp-v0.4.4.1440` |
 > | **Problema aberto** | Trava no logo da SEGA por CD físico relatada por um usuário na `1434`. Causa mais provável corrigida (D35) e cerca de 10 jogos OK no Xbox do usuário; **falta a confirmação de quem relatou**. Se persistir, pedir o `ymir-uwp.log` (linhas `[Ymir boot]`) |
 >
-> **Última atualização deste bloco:** 2026-12-26, agente OpenCode (robustez do boot por CD físico; corrida de seek D35; diagnóstico de boot `/api/boot` (D36); detecção de disco inserido (D37); build number automático, agora `1440`; limpeza de pacotes antigos).
+> **Última atualização deste bloco:** 2027-01-01, agente OpenCode (validação Xbox da candidata `1441`, bump de revisão, notas e preparação da nova release).
 >
 > ---
 >
@@ -1901,6 +1901,15 @@ liga o bit "tray open" sem ter bandeja.
 - Release de bugfix `uwp-v0.4.4.1440`; notas em `docs/uwp/releases/RELEASE_NOTES_0.4.4.1440.md`.
 - Desktop: só checagem de sintaxe dos arquivos alterados do core com `YMIR_PLATFORM_UWP=0`; build completo e testes não rodados.
 
+### Entrada do agente OpenCode — 2027-01-01 (release `0.4.4.1441`)
+
+- O usuário relatou que testou a candidata mais recente no Xbox e que tudo pareceu bem, autorizando commit, push, tag e release.
+- Auditados os quatro commits posteriores a `uwp-v0.4.4.1440`: protocolo `ymir:`, testes dedicados do port, ajuste da CI LLVM
+  e modernização dos scripts locais de deploy/controle/run.
+- Build number `1441`; notas em `docs/uwp/releases/RELEASE_NOTES_0.4.4.1441.md`.
+- O arquivo não rastreado `docs/images/emulation-revival.jpg` foi preservado, mas deixado fora do release por não estar
+  referenciado nem incorporado ao diff auditado.
+
 ---
 
 ## 1. Estado atual (o que ja esta pronto e validado)
@@ -2360,7 +2369,8 @@ Escolha **uma** das opções:
 | 2026-12-26 | Robustez do boot por CD físico (retry, spin-up, bits de controle do TOC, poll estável, seek) | OK (build Release); teste Xbox pendente | Harness com drive falso: `1434` falha 9/13, corrigido passa 13/13; ver §0.1 e D34 |
 | 2026-12-26 | Corrida de seek no CD block HLE (D35) + revisão do boot por CD | OK (build Release `0.4.4.1437`); teste Xbox pendente | Core completo com drive falso: 12/48 falhas antes, 0/48 depois; ver §0.1 |
 | 2026-12-26 | Diagnóstico de boot `/api/boot` (D36) | OK (build Release `0.4.4.1438`); teste Xbox pendente | 13/13 situações no PC com drive falso; ver §0.1 |
-| 2026-12-26 | Boot por CD no Xbox (`1438`) + detecção de disco (D37, `1440`) | `1438`: 2 jogos OK; `1440`: teste Xbox pendente | MYST e Sega Rally Plus, 0 erros de leitura; ver §0.1 |
+| 2026-12-26 | Boot por CD no Xbox (`1438`) + detecção de disco (D37, `1440`) | `1438`: 2 jogos OK; `1440`: validada na release | MYST e Sega Rally Plus, 0 erros de leitura; ver §0.1 |
+| 2027-01-01 | Candidata `0.4.4.1441`: protocolo `ymir:`, testes UWP e scripts de desenvolvimento | Teste Xbox OK relatado pelo usuário; build/package OK | Commits `57ff9cc3` a `c27408be`; MSIX/ZIP gerados, release notes em `releases/RELEASE_NOTES_0.4.4.1441.md` |
 | | | | |
 
 ---
